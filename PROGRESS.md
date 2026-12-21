@@ -1,8 +1,8 @@
 # 进度存档 / 下次从这里接着 debug
 
-> 存档时间：2026-10-26 23:20 · 仓库：`tongriyaotxt/bash-explorer`（private，main · HEAD `06d05cc`）
-> 代码全在 `D:\项目\闲扯\explorer-bash`。最近两轮只动 `xs/xg.cs` + 文档（`xs/XG.md`、`README.md`、本文件）；
-> `wt` / `ex` 都已提交并 push，`main` 与 `origin/main` 同步。
+> 存档时间：2026-12-21 · 仓库：`tongriyaotxt/bash-explorer`（private，main）
+> 代码全在 `D:\项目\闲扯\explorer-bash`。最近一轮动 `xs/xg.cs`、`build.ps1`、`xs/xg.cmd` + 文档
+> （`xs/XG.md`、`README.md`、本文件）；`main` 与 `origin/main` 同步。
 
 ---
 
@@ -18,6 +18,38 @@
 | **xc** | 驱动真 Explorer | ✅ 可用 | `xc`（锁定一个窗口） |
 | **xs** | 终端 TUI | ✅ 可用 | `xs` / `xsw`（WT 里） |
 | **xg** | WinForms 图形界面 | ✅ 可用 | `xg` / `xg --run "ic;sort size"` |
+
+---
+
+## 2026-12-21 这轮：在 wt 里裸敲 `xg` 打开终端当前目录
+
+**需求**：在 Windows Terminal（wt）里 `cd` 到某个目录，敲 `xg` 要进那个目录；`wt`（xg 里开终端那条命令 /
+Windows Terminal 本身）照常能用，别受影响。
+
+**做法**（`xs/xg.cs`、`build.ps1`、两个 `xg.cmd` 的注释）：
+
+1. `Xg.PickStart(given, inWt, cwd)`：显式位置参数（`xg PATH` / `xg .` / `--here`）永远优先；
+   没给 + 在 wt 里 → cwd；没给 + 别处 → 此电脑（`::{20D04FE0-…}`）。
+2. `Main` 判 `inWt = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WT_SESSION"))`——
+   wt 给每个标签页里的进程注入 `WT_SESSION`，`xg.cmd` 的 `start "" xg.exe` 继承工作目录和环境变量，
+   **启动器一行逻辑没改**；`wt` 命令（`OpenWt` / `LaunchTerminal`）、WT settings.json、PATH 都没动。
+3. 自检新增：`start ok/FAIL` 5 条（显式参数优先 ×2 / wt 无参 → 终端目录 / 别处无参 → 此电脑 /
+   wt 但 cwd 不存在 → 此电脑）；`wt` 干跑段（`XG_WT_DRY`）：`wt` / `wt .` / `wt ..` / `wt dir` /
+   `wt file` / `wt dir bash` / 不存在的目标，盯住 `wt` 命令拼出来的命令行不变。
+4. `build.ps1 -Test` 加一道门：设 `WT_SESSION`、**不带位置参数**跑 `xg --selftest`，断言结果第一行
+   `path=$root`（起点真的落在 wt 的当前目录），再查 FAIL / EXCEPTION / 崩溃日志。
+
+**验证**：
+
+- `build.ps1 -Test` 全绿：无 `FAIL` / `EXCEPTION`、崩溃日志没生成、Defender 干净；自检里 5 条 `start ok`、
+  7 行 `wt ...` 干跑输出（`-d "<目录>"` 拼法与之前一致），以及 `xg wt start: path=D:\项目\闲扯\explorer-bash`。
+- 走**已装的** `%LOCALAPPDATA%\Microsoft\WindowsApps\xg.cmd` 真启动、看窗口标题（`XG_HISTORY` 指到临时文件）：
+  wt 环境（带 `WT_SESSION`）+ 无参 → `explorer-bash — xg`；无 `WT_SESSION` + 无参 → `此电脑 — xg`；
+  wt 环境 + 显式路径 → `闲扯 — xg`；wt 环境 + cwd 在临时目录 → 那个目录；wt 环境 + `xg .` → 当前目录。
+  入口 43–128 ms 就返回（`start` 脱离），调用方 `WT_SESSION` 不变、shell 继续可用。
+- 回滚：`xg.exe.prev` 是上一轮产物；本轮只动源码 / 启动器注释 / build.ps1 / 文档。
+
+**提交**：`feat(xg): start in the terminal's directory when launched from Windows Terminal`（本轮）
 
 ---
 
@@ -151,6 +183,8 @@
   文件=所在目录、显示名=先查当前列表），`LaunchExplorer(dir, select)` 与右键「在资源管理器中显示」
   共用一套（原来那段裸 `Process.Start("/select,")` 已合并）；`QArg` 加引号，`XG_EX_DRY=1` 干跑只写
   `%TEMP%\xg-ex.txt`——自检里就是靠它验证五种拼法，不弹窗口。`help` 与 Tab 补全同步（`ex` / `explorer`）。
+- **wt 起点**（2026-12-21 补）：Windows Terminal 里裸敲 `xg` → 开在终端当前目录（靠 `WT_SESSION` 判定，
+  `Xg.PickStart`）；别处裸敲仍是「此电脑」；`xg .` / 显式路径永远优先。启动器 / `wt` 命令 / WT 配置都没改。
 
 ---
 

@@ -37,7 +37,7 @@ powershell -ExecutionPolicy Bypass -File build.ps1 -Test
 ```
 
 ```powershell
-xg                 # 图形界面，起点是「此电脑」（直接选盘）
+xg                 # 图形界面，起点是「此电脑」（直接选盘）；在 wt 里 = 终端当前目录
 xg .               # 图形界面，当前目录
 xs                 # 终端 TUI
 xc                 # 驱动当前资源管理器窗口
@@ -103,6 +103,10 @@ D:\项目\闲扯                    5 items [detail] · XS.md
 WinForms 图形界面：顶部面包屑 + 工具条 + 命令行，中间是资源管理器风格的图标/明细列表，右侧是预览窗格。
 **打开后焦点在列表：直接打字就是搜索/选择**（Nautilus 式），要敲命令按 `Ctrl+L`。
 
+- **起点**：在 Windows Terminal（wt）里 `cd` 到某目录后裸敲 `xg`，就开在那个目录
+  （`WT_SESSION` 由终端注入、子进程继承，`xg.cmd` 的 `start` 天然带工作目录，启动器不用改）；
+  开始菜单 / 运行 / 资源管理器里裸敲仍是「此电脑」，直接选盘。显式位置永远优先：`xg D:\某目录`、`xg .`；
+  `wt` 命令和 Windows Terminal 自己的配置都没动
 - **直接输入（学 Nautilus）**：打开就能打字。默认 `ta search` 把列表过滤成命中项（名字**包含**查询），
   第一个自动选中；`ta select` 切到只选中前缀命中、不过滤；`Esc` 恢复完整列表，`Ctrl+F` 从任何地方回列表，
   `Backspace` 有查询时删字符；查询显示在顶部命令行（`⌕`）

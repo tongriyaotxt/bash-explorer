@@ -84,6 +84,26 @@ if ($Test) {
     if ($lines -match '^EXCEPTION') { throw "xg 自检里出现异常（见上，或 %TEMP%\xg-crash.log）" }
     if ($lines -match '^FAIL') { throw "xg 自检有断言失败（见上面的 FAIL 行）" }
     if (Test-Path $crash) { throw "xg 产生了崩溃日志：$crash" }
+
+    # 在 wt 里裸敲 xg（无位置参数 + WT_SESSION）：起点必须是终端当前目录（$root）
+    Remove-Item $st, $crash -Force -ErrorAction SilentlyContinue
+    $keepWt = $env:WT_SESSION
+    $env:WT_SESSION = 'xg-build-selftest'
+    Push-Location $root
+    try { & (Join-Path $root 'xs\xg.exe') --selftest }
+    finally {
+        Pop-Location
+        if ($null -eq $keepWt) { Remove-Item Env:WT_SESSION -ErrorAction SilentlyContinue } else { $env:WT_SESSION = $keepWt }
+    }
+    $deadline = (Get-Date).AddSeconds(25)
+    while (-not (Test-Path $st) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 300 }
+    if (-not (Test-Path $st)) { throw "xg --selftest (wt) 没有产出结果" }
+    $lines2 = @(Get-Content $st -Encoding UTF8)
+    if ($lines2[0] -ne "path=$root") { throw "xg wt 起点不对：$($lines2[0])（期望 path=$root）" }
+    if ($lines2 -match '^EXCEPTION') { throw "xg wt 自检里出现异常（见 %TEMP%\xg-selftest.txt）" }
+    if ($lines2 -match '^FAIL') { throw "xg wt 自检有断言失败（见 %TEMP%\xg-selftest.txt）" }
+    if (Test-Path $crash) { throw "xg 产生了崩溃日志：$crash" }
+    Write-Host "  xg wt start: $($lines2[0])" -ForegroundColor DarkGray
 }
 
 Write-Host ""

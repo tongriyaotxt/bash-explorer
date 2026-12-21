@@ -25,7 +25,7 @@
 ## 上手
 
 ```
-xg                         打开「此电脑」——直接选盘，不落在 C 盘
+xg                         打开「此电脑」——直接选盘；在 Windows Terminal 里 = 终端当前目录
 xg .                       在当前目录打开（就开这儿）
 xg D:\项目                  从指定位置打开
 xg --here                  等价于 xg .
@@ -33,9 +33,17 @@ xg --run "ic;sort size" D:\项目   打开后依次执行命令（分号分隔�
 xg --selftest D:\项目       跑一遍自检，结果写 %TEMP%\xg-selftest.txt 后自己关掉
 ```
 
-**默认起点是「此电脑」**（`::{20D04FE0-3AEA-1069-A2D8-08002B30309D}`，Shell 的 Drives 文件夹）：
-列表里就是 C:/D:/E:/F: 和云盘，回车或双击即进；`Backspace` 到顶会停在「此电脑」不再上跳。
-要「就在这个目录开」，写 `xg .` —— 入口里的 `xg.cmd` 默认**不再**塞 `%CD%`，只把参数原样转给 exe。
+**起点怎么定**（`Xg.PickStart`）：
+
+1. 给了位置参数（`xg D:\项目`、`xg .`、`xg --here`）→ 就用它，永远第一优先级；
+2. 没给参数 + **在 Windows Terminal 里** → 打开终端当前目录：`WT_SESSION` 是 wt 给每个标签页注入的
+   环境变量，`xg.cmd` 的 `start "" xg.exe` 会把工作目录和环境变量一起继承下去（启动器本身没改）；
+3. 没给参数 + 别处（开始菜单 / 运行 / 资源管理器）→ 「此电脑」
+   （`::{20D04FE0-3AEA-1069-A2D8-08002B30309D}`，Shell 的 Drives 文件夹）：列表里就是 C:/D:/E:/F: 和云盘，
+   回车或双击即进；`Backspace` 到顶会停在「此电脑」不再上跳。
+
+`WT_SESSION` 只用于判起点：在 wt 里 `cd` 到哪 `xg` 就开在哪；`wt` 命令（从 xg 开 Windows Terminal）和
+Windows Terminal 自己的配置都没动；`xg.cmd` 走 `start` 脱离，不挡终端、不改调用方的工作目录/环境变量。
 
 在任意目录敲 `xg` 就行（入口已装到 PATH）。
 
@@ -311,6 +319,11 @@ ListView，验的是"消息真的走到 `IconList.WndProc`"这条路径，不是
 
 `ex` 的自检走干跑（自检里临时设 `XG_EX_DRY=1`），把「无参 / 给目录 / 给文件 / `-s` / 不存在的目标」
 五种拼出来的命令行逐条写进结果，不真的弹资源管理器；结果里同时给出 `ex` 的补全和错误提示。
+
+起点和 `wt` 也进了自检：`Xg.PickStart` 的五种输入逐条 `start ok/FAIL`（显式参数优先 / wt 里无参 → 终端目录 /
+别处无参 → 此电脑 / cwd 不存在回退）；`wt` 命令走 `XG_WT_DRY` 干跑（无参、`.`、`..`、目录、文件、目录+命令、
+不存在的目标），证明它拼出来的命令行没变。`build.ps1 -Test` 另外设 `WT_SESSION`、不带位置参数跑一遍
+`--selftest`，断言结果第一行 `path=` 正好是仓库根（起点确实落在 wt 的当前目录）。
 
 崩溃会写 `%TEMP%\xg-crash.log`（`Application.ThreadException` + `AppDomain.UnhandledException`）。
 

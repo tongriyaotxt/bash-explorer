@@ -9,7 +9,9 @@
 //            thumbnails.
 //
 // start  : no positional argument -> "此电脑" (::{20D04FE0-...}, the Drives
-//          folder: pick a drive right away instead of landing on C:).
+//          folder: pick a drive right away instead of landing on C:); but
+//          inside Windows Terminal (WT_SESSION is set by the terminal and
+//          inherited by children) it starts in that terminal's directory.
 //          "xg ." or "--here" -> the current directory; a path -> that path.
 //
 // build: csc /target:winexe /r:System.Windows.Forms.dll /r:System.Drawing.dll
@@ -45,8 +47,8 @@ static class Xg
         try { shell = Activator.CreateInstance(Type.GetTypeFromProgID("Shell.Application")); }
         catch { MessageBox.Show("无法创建 Shell.Application"); return; }
 
-        // 起点默认是"此电脑"（能直接选盘），不是当前目录：
-        //   xg                  → 此电脑
+        // 起点：
+        //   xg                  → 此电脑；但在 Windows Terminal 里裸敲 → 那个终端的当前目录
         //   xg .                → 当前目录（"就开这儿"）
         //   xg D:\项目           → 指定目录
         string start = null;
@@ -60,7 +62,11 @@ static class Xg
             else if (a == "--run") { if (i + 1 < args.Length) { runScript = args[i + 1]; i++; } }
             else if (!a.StartsWith("--")) start = a;
         }
-        if (string.IsNullOrEmpty(start)) start = Xg.ThisPC;
+        // Windows Terminal 给每个标签页里的进程注入 WT_SESSION（子进程继承）。
+        // 在 wt 里 cd 到某目录再敲 xg → 就开在那个目录；别处（开始菜单 / 运行 /
+        // 资源管理器）没有这个变量 → 仍然落在"此电脑"，能直接选盘。
+        bool inWt = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WT_SESSION"));
+        start = Xg.PickStart(start, inWt, Environment.CurrentDirectory);
         var frm = new Frm(start);
         Application.AddMessageFilter(frm);       // 滚轮转发到列表
 
@@ -138,6 +144,17 @@ static class Xg
     // "此电脑" = Shell 的 Drives 文件夹（CLSID_MyComputer）：内容是各盘符 + 云盘。
     // 也是 xg 的默认起点——打开就能选盘，不用先从 C 盘退到上层。
     public const string ThisPC = "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}";
+
+    // 启动起点判定（抽成纯函数，自检能直接断言三种情况，不用真开窗口）：
+    //   显式给了位置（xg PATH / xg . / --here）→ 永远优先
+    //   没给 + 在 Windows Terminal 里（WT_SESSION 非空）→ 终端所在目录
+    //   没给 + 别处 → 此电脑（能直接选盘）
+    public static string PickStart(string given, bool inWt, string cwd)
+    {
+        if (!string.IsNullOrEmpty(given)) return given;
+        if (inWt && !string.IsNullOrEmpty(cwd) && Directory.Exists(cwd)) return cwd;
+        return ThisPC;
+    }
 
     public static IntPtr SystemImageList(uint which)
     {
@@ -2945,6 +2962,45 @@ class Frm : Form, IMessageFilter
         }
         catch (Exception ex) { sb.AppendLine("ex EXCEPTION " + ex.Message); }
 
+        // wt：这轮只改了"起点"，wt 命令本身没动——干跑（XG_WT_DRY）防回归，
+        // 目标解析 / 拼出来的命令行要和以前一样，且不真弹终端
+        try
+        {
+            string dryWt = Path.Combine(Path.GetTempPath(), "xg-wt.txt");
+            string probeWt = Path.Combine(curPath, "__xg_wt_probe");
+            string keepWt = Environment.GetEnvironmentVariable("XG_WT_DRY");
+            try { File.Delete(dryWt); } catch { }
+            Environment.SetEnvironmentVariable("XG_WT_DRY", "1");
+            try
+            {
+                Directory.CreateDirectory(probeWt);
+                File.WriteAllText(Path.Combine(probeWt, "pick.txt"), "wt probe\r\n");
+                Run("wt");
+                sb.AppendLine("wt          -> " + LastLine(dryWt));
+                Run("wt .");
+                sb.AppendLine("wt .        -> " + LastLine(dryWt));
+                Run("wt ..");
+                sb.AppendLine("wt ..       -> " + LastLine(dryWt));
+                Run("wt __xg_wt_probe");
+                sb.AppendLine("wt dir      -> " + LastLine(dryWt));
+                Run("wt __xg_wt_probe\\pick.txt");
+                sb.AppendLine("wt file     -> " + LastLine(dryWt));
+                Run("wt __xg_wt_probe bash");
+                sb.AppendLine("wt dir+cmd  -> " + LastLine(dryWt));
+                string beforeBogus = LastLine(dryWt);
+                Run("wt __xg_no_such_dir__");
+                sb.AppendLine("wt bogus    -> msg=" + lblStatus.Text.Trim() + "  (dry 没多记一行: " +
+                              (LastLine(dryWt) == beforeBogus) + ")");
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable("XG_WT_DRY", keepWt);
+                try { if (Directory.Exists(probeWt)) Directory.Delete(probeWt, true); } catch { }
+                try { Populate(); } catch { }
+            }
+        }
+        catch (Exception ex) { sb.AppendLine("wt EXCEPTION " + ex.Message); }
+
         Run("sort size desc");
         sb.AppendLine("sort size desc: " + Head(4) + "   header=" + lv.Columns[3].Text);
         Run("sort name asc");
@@ -3230,6 +3286,23 @@ class Frm : Form, IMessageFilter
         sb.AppendLine((atThisPc ? "thispc ok:  " : "FAIL thispc: ") +
                       "name=" + curName + " rows=" + lv.Items.Count + " drives=" + drives +
                       " crumb='" + (crumb.Controls.Count > 0 ? crumb.Controls[0].Text : "") + "'");
+
+        // 起点判定：wt 里裸敲 = 终端当前目录；别处裸敲 = 此电脑；显式参数永远优先
+        string cwdNow = Path.GetTempPath();
+        StartCheck(sb, "explicit arg wins", Xg.PickStart(@"D:\x", true, cwdNow), @"D:\x");
+        StartCheck(sb, "explicit arg wins (outside wt)", Xg.PickStart(@"D:\x", false, cwdNow), @"D:\x");
+        StartCheck(sb, "wt no-arg -> terminal cwd", Xg.PickStart(null, true, cwdNow), cwdNow);
+        StartCheck(sb, "outside wt no-arg -> thispc", Xg.PickStart(null, false, cwdNow), Xg.ThisPC);
+        StartCheck(sb, "wt + missing cwd -> thispc",
+                   Xg.PickStart(null, true, Path.Combine(cwdNow, "__xg_no_such_dir__")), Xg.ThisPC);
+    }
+
+    // 自检用：一行 start ok / 一行 FAIL（build.ps1 -Test 会把 FAIL 当失败）
+    void StartCheck(StringBuilder sb, string what, string got, string expect)
+    {
+        bool ok = got == expect;
+        sb.AppendLine((ok ? "start ok:  " : "FAIL start: ") + what + " -> " + got +
+                      (ok ? "" : "  (expect " + expect + ")"));
     }
 
     // 自检用：当前焦点行的名字
