@@ -118,8 +118,10 @@ ta select    只选中第一个命中，列表不动（Nautilus type-ahead 补�
 - 回搜索：命令行空着按 `Esc`（有字先清字），或任何地方按 `Ctrl+F`；焦点回列表后直接打字就是搜索。
   命令行里 `Tab` 补全、`↑↓` 翻历史。
 - **search**：当前目录、名字**包含**查询（子串，不区分大小写），列表只剩命中项，第一个自动选中；
-  `Esc` 恢复完整列表，`Backspace` 删字符，`Enter` 打开。**不递归、不落盘**（Nautilus 会递归搜索，见 `NAUTILUS.md`）。
-- **select**：前缀匹配，按当前排序取第一个，不重排、不过滤；1 秒没新输入自动清空前缀。
+  `↑` `↓` / `PgUp` `PgDn` 在命中项里挪（**过滤不撤**，第二个命中也能选到；`Esc` 才退出搜索），
+  `Backspace` 删字符，`Enter` 打开。**不递归、不落盘**（Nautilus 会递归搜索，见 `NAUTILUS.md`）。
+- **select**：前缀匹配，按当前排序取第一个，不重排、不过滤；1 秒没新输入自动清空前缀；
+  `↑` `↓` 会先清掉前缀再挪（列表没过滤，前缀只负责"选中第一个"，留着两套状态会打架）。
 - `Space` 不参与查询（Nautilus 的 `nautilus_query_editor_handle_event` 明确把 Space / Menu / keynav 放回视图）。
 - `Backspace` 有前缀时删一个字符；没有前缀时才是「后退」。上游 Nautilus 在 type-ahead 下把 `Backspace` 绑成「上一级」，
   xg 改成编辑前缀，更好用。
@@ -314,8 +316,9 @@ xs\xg.exe --selftest D:\某目录
 结果里出现 `EXCEPTION` 或 `FAIL` 都直接让构建失败。
 
 type-ahead 的自检是真建一个 `__xg_ta` 目录，按 `a → al → alp → alpi`、Backspace、中文、
-1 秒超时、`Ctrl+L` / `Esc` 焦点、换目录清前缀逐条断言；另外用 `WM_CHAR` 直接打给
-ListView，验的是"消息真的走到 `IconList.WndProc`"这条路径，不是只调内部函数。
+1 秒超时、`Ctrl+L` / `Esc` 焦点、换目录清前缀逐条断言；search 模式下再发一次真
+`WM_KEYDOWN VK_DOWN` 给 ListView，断言过滤没被撤、焦点 0→1（`search + Down stays in results`）。
+另外用 `WM_CHAR` 直接打给 ListView，验的是"消息真的走到 `IconList.WndProc`"这条路径，不是只调内部函数。
 
 `ex` 的自检走干跑（自检里临时设 `XG_EX_DRY=1`），把「无参 / 给目录 / 给文件 / `-s` / 不存在的目标」
 五种拼出来的命令行逐条写进结果，不真的弹资源管理器；结果里同时给出 `ex` 的补全和错误提示。
@@ -362,6 +365,12 @@ ListView，验的是"消息真的走到 `IconList.WndProc`"这条路径，不是
 11. **默认焦点决定了"像不像 Nautilus"**。原来 `Shown` 里 `txtCmd.Focus()`，用户打开
     就打字只会得到 `未知命令: alpha`；改成 `FocusList()`，命令行用 `Ctrl+L` 进，
     `Esc`（命令行空着）回列表，两边能来回。
+12. **search 模式下 `↑` `↓` 把过滤撤了**。现象：在 `hanxi\` 里搜 `media`，命中
+    `analysis-media` + `media` 两项，第一个自动选中，按 `↓` 想选 `media`——列表整个恢复成完整目录，
+    第二个命中永远选不到。原因：`LvKeyDown` 对上下键/翻页键一律 `TypeAheadReset`（那条分支原本是为
+    select 模式写的）。修法：只在 select 模式（`!filtering`）清前缀；search 模式放行，上下键就在命中项里挪。
+    自检加了 `search + Down stays in results`：真发 `WM_KEYDOWN VK_DOWN` 给 ListView，
+    断言焦点 0→1、`filtering` 仍为 true、items 3/4。
 
 ---
 

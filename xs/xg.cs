@@ -1940,10 +1940,16 @@ class Frm : Form, IMessageFilter
             e.Handled = true; return;
         }
 
-        // 上下键：输入选择期间先清掉前缀，免得"看着是筛选、实际是移动"两套状态打架
+        // 上下键 / 翻页键：
+        //   search 模式（列表已被过滤）→ 放行，让键在命中项里挪，别把过滤撤掉；
+        //     撤掉了第二个命中就永远选不到（例：hanxi\ 里搜 media 命中 analysis-media + media，
+        //     第一个自动选中 analysis-media，按 ↓ 本该选到 media，结果整张列表被恢复）。
+        //     要退出搜索用 Esc。
+        //   select 模式（不过滤，只选中第一个前缀命中）→ 先清掉前缀，
+        //     免得"看着是选中、实际是移动"两套状态打架。
         if (e.KeyCode == Keys.Up || e.KeyCode == Keys.Down || e.KeyCode == Keys.PageUp || e.KeyCode == Keys.PageDown)
         {
-            if (taBuf.Length > 0) TypeAheadReset(true);
+            if (taBuf.Length > 0 && !filtering) TypeAheadReset(true);
         }
     }
 
@@ -3235,7 +3241,20 @@ class Frm : Form, IMessageFilter
                 Run("ta search");
                 TypeAheadChar('a');
                 sb.AppendLine("ta search: items=" + items.Count + "/" + allItems.Count + " focus=" + FocusedName());
+                // search 模式下按 ↓ 要在命中项里挪，过滤不能撤（撤了第二个命中永远选不到：
+                // hanxi\ 里搜 media 命中 analysis-media + media，第一个自动选中，↓ 本该选到 media）
+                FocusList();
+                int beforeDown = lv.FocusedItem == null ? -1 : lv.FocusedItem.Index;
+                Xg.SendMessage(lv.Handle, 0x0100 /*WM_KEYDOWN*/, (IntPtr)0x28 /*VK_DOWN*/, IntPtr.Zero);
+                int afterDown = lv.FocusedItem == null ? -1 : lv.FocusedItem.Index;
+                bool downKept = filtering && items.Count == 3 && taBuf.ToString() == "a" &&
+                                beforeDown == 0 && afterDown == 1 && lv.SelectedItems.Count == 1;
+                sb.AppendLine((downKept ? "typeahead ok:  " : "FAIL typeahead: ") +
+                              "search + Down stays in results -> focus " + beforeDown + "->" + afterDown +
+                              " name=" + FocusedName() + " filtering=" + filtering + " items=" + items.Count +
+                              "/" + allItems.Count + " buf='" + taBuf + "' sel=" + lv.SelectedItems.Count);
                 TypeAheadReset(true);
+                FocusList();
 
                 // 真实消息路径：WM_CHAR 进 IconList.WndProc（不是直接调 TypeAheadChar）。
                 // 原生 ListView 收到 WM_CHAR 会自己找前缀，这一步就是防那套抢输入。
