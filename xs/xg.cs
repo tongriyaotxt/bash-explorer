@@ -515,9 +515,12 @@ class Frm : Form, IMessageFilter
 
     // ---- chrome
     readonly ToolTip tip = new ToolTip();
-    readonly ContextMenuStrip menu = new ContextMenuStrip();
+    ContextMenuStrip menu, bgMenu;                 // 选中项菜单 / 空白处（当前文件夹）菜单
     Button btnBack, btnFwd, btnUp, btnRefresh, btnView, btnSize;
-    ToolStripMenuItem miOpen, miOpenWith, miTerm, miExplorer, miCopy, miRename, miDelete, miPerma, miProps;
+    ToolStripMenuItem miOpen, miOpenAs, miOpenWith, miExploreHere, miExplorer, miTerm,
+                      miCopyFile, miCutFile, miPasteHere, miCopyPath, miCopyName, miShortcut,
+                      miRename, miDelete, miPerma, miProps;
+    ToolStripMenuItem bgRefresh, bgPaste, bgNewFolder, bgNewFile, bgSelectAll, bgTerm, bgExplorer, bgProps;
 
     dynamic cur;
     string curPath = "";
@@ -643,7 +646,7 @@ class Frm : Form, IMessageFilter
         lv.Resize += delegate { FitColumns(); };
         lv.SizeChanged += delegate { FitColumns(); };
         lv.ColumnClick += ColumnClick;
-        lv.MouseUp += LvMouseUp;
+        lv.MouseDown += LvMouseDown;
         lv.ContextMenuStrip = menu;
 
         Shown += delegate
@@ -908,29 +911,54 @@ class Frm : Form, IMessageFilter
         return h < min ? min : h;
     }
 
+    ContextMenuStrip NewMenu()
+    {
+        var m = new ContextMenuStrip();
+        m.Renderer = new ToolStripProfessionalRenderer(new DarkMenuTable());
+        m.ShowImageMargin = false;
+        m.BackColor = Color.FromArgb(32, 32, 32);
+        m.ForeColor = Color.FromArgb(235, 235, 235);
+        return m;
+    }
+
     void BuildMenu()
     {
-        menu.Renderer = new ToolStripProfessionalRenderer(new DarkMenuTable());
-        menu.ShowImageMargin = false;
-        menu.BackColor = Color.FromArgb(32, 32, 32);
-        menu.ForeColor = Color.FromArgb(235, 235, 235);
+        menu = NewMenu();
+        bgMenu = NewMenu();
 
+        // ---- 选中项的右键（对齐资源管理器"显示更多选项"里常用的那些）
         miOpen = MenuItem("打开", "Enter", delegate { OpenSelected(); });
+        miOpenAs = MenuItem("打开方式…", null, delegate { OpenWithDialog(); });
         miOpenWith = MenuItem("用系统程序打开", null, delegate { OpenWithSystem(); });
-        miTerm = MenuItem("在此处打开终端", null, delegate { OpenTerminal(); });
+        miExploreHere = MenuItem("在资源管理器中打开", null, delegate { ExploreSelectedFolder(); });
         miExplorer = MenuItem("在资源管理器中显示", null, delegate { RevealInExplorer(); });
-        miCopy = MenuItem("复制路径", "Ctrl+Shift+C", delegate { CopyPaths(); });
+        miTerm = MenuItem("在此处打开终端", null, delegate { OpenTerminal(); });
+        miCopyFile = MenuItem("复制", "Ctrl+C", delegate { CopySelected(false); });
+        miCutFile = MenuItem("剪切", "Ctrl+X", delegate { CopySelected(true); });
+        miPasteHere = MenuItem("粘贴到此处", null, delegate { PasteIntoSelectedFolder(); });
+        miCopyPath = MenuItem("复制路径", "Ctrl+Shift+C", delegate { CopyPaths(); });
+        miCopyName = MenuItem("复制名称", null, delegate { CopyNames(); });
+        miShortcut = MenuItem("创建快捷方式", null, delegate { CreateShortcut(); });
         miRename = MenuItem("重命名", "F2", delegate { RenameSelected(); });
         miDelete = MenuItem("移到回收站", "Delete", delegate { DeleteSelected(false); });
         miPerma = MenuItem("永久删除", "Shift+Delete", delegate { DeleteSelected(true); });
         miProps = MenuItem("属性", "Alt+Enter", delegate { ShowProperties(); });
 
         menu.Items.Add(miOpen);
+        menu.Items.Add(miOpenAs);
         menu.Items.Add(miOpenWith);
-        menu.Items.Add(miTerm);
-        menu.Items.Add(miExplorer);
         menu.Items.Add(new ToolStripSeparator());
-        menu.Items.Add(miCopy);
+        menu.Items.Add(miExploreHere);
+        menu.Items.Add(miExplorer);
+        menu.Items.Add(miTerm);
+        menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add(miCopyFile);
+        menu.Items.Add(miCutFile);
+        menu.Items.Add(miPasteHere);
+        menu.Items.Add(miCopyPath);
+        menu.Items.Add(miCopyName);
+        menu.Items.Add(miShortcut);
+        menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add(miRename);
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add(miDelete);
@@ -940,19 +968,79 @@ class Frm : Form, IMessageFilter
 
         menu.Opening += delegate
         {
-            int n = lv.SelectedItems.Count;
-            var it = SelectedOne();
+            var sel = Selected();
+            int n = sel.Count;
+            var it = n == 1 ? sel[0] : null;
+            bool anyFile = false, allFs = n > 0, sameParent = n > 0;
+            string parent = null;
+            foreach (var x in sel)
+            {
+                if (!x.IsFolder && x.Path != null) anyFile = true;
+                if (!Xg.IsFs(x.Path)) { allFs = false; continue; }
+                string p = null;
+                try { p = Path.GetDirectoryName(x.Path); } catch { }
+                if (parent == null) parent = p;
+                else if (!string.Equals(parent, p, StringComparison.CurrentCultureIgnoreCase)) sameParent = false;
+            }
+            if (sameParent && parent == null && n > 1) sameParent = false;   // 盘根没有父目录，多选时定位不了
+            bool folder = it != null && it.IsFolder && Xg.IsFs(it.Path);
+
             miOpen.Enabled = n > 0;
             miOpen.Text = n > 1 ? "打开 (" + n + " 项)" : "打开";
-            miOpenWith.Enabled = n > 0;
+            miOpenAs.Enabled = it != null && !it.IsFolder && Xg.IsFs(it.Path);
+            miOpenWith.Enabled = anyFile;
+            miExploreHere.Visible = folder;
+            miExploreHere.Enabled = folder;
+            miExplorer.Enabled = n > 0 && allFs && sameParent;
             miTerm.Enabled = n <= 1;
             miTerm.Text = it != null && it.IsFolder ? "在此处打开终端" : "在所在目录打开终端";
-            miExplorer.Enabled = it != null && Xg.IsFs(it.Path);
-            miCopy.Enabled = n > 0;
+            miCopyFile.Enabled = n > 0 && allFs;
+            miCutFile.Enabled = n > 0 && allFs;
+            miPasteHere.Visible = folder;
+            miPasteHere.Enabled = folder && ClipboardHasFiles();
+            miCopyPath.Enabled = n > 0;
+            miCopyName.Enabled = n > 0;
+            miShortcut.Enabled = it != null && Xg.IsFs(it.Path) && Xg.IsFs(curPath);
             miRename.Enabled = it != null && Xg.IsFs(it.Path);
             miDelete.Enabled = n > 0;
             miPerma.Enabled = n > 0;
             miProps.Enabled = it != null;
+        };
+
+        // ---- 空白处右键：对"当前文件夹"本身的操作（资源管理器里空白处的菜单）
+        bgRefresh = MenuItem("刷新", "F5", delegate { Populate(); });
+        bgPaste = MenuItem("粘贴", "Ctrl+V", delegate { PasteClipboard(); });
+        bgNewFolder = MenuItem("新建文件夹", null, delegate { NewItem(true); });
+        bgNewFile = MenuItem("新建文本文档", null, delegate { NewItem(false); });
+        bgSelectAll = MenuItem("全选", "Ctrl+A", delegate { SelectAll(); });
+        bgTerm = MenuItem("在此处打开终端", null, delegate { OpenTerminal(); });
+        bgExplorer = MenuItem("在资源管理器中打开", null, delegate { OpenCurrentInExplorer(); });
+        bgProps = MenuItem("属性", null, delegate { ShowFolderProperties(); });
+
+        bgMenu.Items.Add(bgRefresh);
+        bgMenu.Items.Add(new ToolStripSeparator());
+        bgMenu.Items.Add(bgPaste);
+        bgMenu.Items.Add(bgNewFolder);
+        bgMenu.Items.Add(bgNewFile);
+        bgMenu.Items.Add(new ToolStripSeparator());
+        bgMenu.Items.Add(bgSelectAll);
+        bgMenu.Items.Add(new ToolStripSeparator());
+        bgMenu.Items.Add(bgTerm);
+        bgMenu.Items.Add(bgExplorer);
+        bgMenu.Items.Add(new ToolStripSeparator());
+        bgMenu.Items.Add(bgProps);
+
+        bgMenu.Opening += delegate
+        {
+            bool fs = Xg.IsFs(curPath);
+            bgRefresh.Enabled = true;
+            bgPaste.Enabled = fs && ClipboardHasFiles();
+            bgNewFolder.Enabled = fs;
+            bgNewFile.Enabled = fs;
+            bgSelectAll.Enabled = lv.Items.Count > 0;
+            bgTerm.Enabled = fs;
+            bgExplorer.Enabled = fs;
+            bgProps.Enabled = curPath.Length > 0;
         };
     }
 
@@ -1167,15 +1255,43 @@ class Frm : Form, IMessageFilter
         RenderRows();
     }
 
-    void LvMouseUp(object sender, MouseEventArgs e)
+    // 右键：点在哪一项就选它（多选时保留已在选区里的那一批）；点空白清空选区，改出"当前文件夹"菜单。
+    // 必须在 WM_CONTEXTMENU 之前定好 ContextMenuStrip，所以放 MouseDown：WinForms 先发
+    // MouseDown/Up 事件，原生 ListView 之后才把 WM_CONTEXTMENU 交回来。
+    void LvMouseDown(object sender, MouseEventArgs e)
     {
         if (e.Button != MouseButtons.Right) return;
         var hit = lv.GetItemAt(e.X, e.Y);
-        if (hit != null && !hit.Selected)
+        if (hit != null)
+        {
+            if (!hit.Selected)
+            {
+                lv.SelectedItems.Clear();
+                hit.Selected = true;
+                hit.Focused = true;
+            }
+            lv.ContextMenuStrip = menu;
+        }
+        else
         {
             lv.SelectedItems.Clear();
-            hit.Selected = true;
-            hit.Focused = true;
+            lv.ContextMenuStrip = bgMenu;
+        }
+    }
+
+    // 键盘的菜单键（Apps）：有选区走选中项菜单，没有选区走空白处菜单
+    void ShowContextForSelection()
+    {
+        if (Selected().Count > 0)
+        {
+            lv.ContextMenuStrip = menu;
+            ListViewItem f = lv.FocusedItem != null ? lv.FocusedItem : lv.SelectedItems[0];
+            menu.Show(lv, new Point(Math.Max(0, f.Bounds.Left + 4), Math.Max(0, f.Bounds.Bottom)));
+        }
+        else
+        {
+            lv.ContextMenuStrip = bgMenu;
+            bgMenu.Show(lv, new Point(24, 24));
         }
     }
 
@@ -1736,18 +1852,26 @@ class Frm : Form, IMessageFilter
             }
         }
 
-        LaunchExplorer(dir, select ? pick : null);
+        LaunchExplorer(dir, select ? new string[] { pick } : null);
     }
 
-    // 在资源管理器里打开 dir；select 非空就 /select, 定位到它（文件、文件夹都行）
-    void LaunchExplorer(string dir, string select)
+    // 在资源管理器里打开 dir；select 非空就 /select, 定位到它们（同一文件夹里可以多选定位）
+    void LaunchExplorer(string dir, string[] select)
     {
         if (dir == null) dir = curPath;
         if (!Xg.IsFs(dir)) { Msg("当前不是文件系统位置"); return; }
 
         // 光给目录：explorer.exe 直接开那个目录；给 /select,：它自己会开父目录并选中
         var line = new StringBuilder();
-        if (select != null) line.Append("/select,").Append(QArg(select));
+        if (select != null && select.Length > 0)
+        {
+            line.Append("/select,");
+            for (int i = 0; i < select.Length; i++)
+            {
+                if (i > 0) line.Append(',');
+                line.Append(QArg(select[i]));
+            }
+        }
         else line.Append(QArg(dir));
 
         // 自检/无窗口验证：XG_EX_DRY 非空就只记一行、真不启资源管理器（和 XG_WT_DRY 一个路数）
@@ -1769,18 +1893,44 @@ class Frm : Form, IMessageFilter
             psi.WorkingDirectory = dir;
             psi.UseShellExecute = true;
             Process.Start(psi);
-            Msg("ex · " + dir + (select != null ? " · 选中 " + Path.GetFileName(select) : ""));
+            Msg("ex · " + dir + (select != null && select.Length > 0 ? " · 选中 " + Path.GetFileName(select[0]) : ""));
         }
         catch (Exception e) { Msg(e.Message); }
     }
 
     void RevealInExplorer()
     {
-        var it = SelectedOne();
-        if (it == null || !Xg.IsFs(it.Path)) { Msg("只有文件系统对象能在资源管理器里显示"); return; }
+        var sel = Selected();
+        if (sel.Count == 0) { Msg("没有选中任何项"); return; }
+        string parent = null;
+        var paths = new List<string>();
+        foreach (var it in sel)
+        {
+            if (!Xg.IsFs(it.Path)) { Msg("只有文件系统对象能在资源管理器里显示"); return; }
+            string p = null;
+            try { p = Path.GetDirectoryName(it.Path); } catch { }
+            if (paths.Count == 0) parent = p;
+            else if (!string.Equals(parent, p, StringComparison.CurrentCultureIgnoreCase)) { Msg("多选时只能在同一个文件夹里定位"); return; }
+            paths.Add(it.Path);
+        }
+        if (paths.Count > 1 && parent == null) { Msg("多选时不能在盘根定位"); return; }
         // 和 ex 共用一套启动：定位到该项本身；盘根没有父目录，就拿它自己当工作目录
-        string parent = Path.GetDirectoryName(it.Path);
-        LaunchExplorer(parent == null ? it.Path : parent, it.Path);
+        if (parent == null) { LaunchExplorer(paths[0], null); return; }
+        LaunchExplorer(parent, paths.ToArray());
+    }
+
+    // 右键文件夹项：「在资源管理器中打开」= 进去（不是定位父目录）
+    void ExploreSelectedFolder()
+    {
+        var it = SelectedOne();
+        if (it != null && it.IsFolder && Xg.IsFs(it.Path)) { LaunchExplorer(it.Path, null); return; }
+        OpenCurrentInExplorer();
+    }
+
+    // 空白处右键：把当前目录交给资源管理器
+    void OpenCurrentInExplorer()
+    {
+        LaunchExplorer(curPath, null);
     }
 
     void ShowProperties()
@@ -1792,12 +1942,25 @@ class Frm : Form, IMessageFilter
             try { it.Com.InvokeVerb("properties"); } catch (Exception e) { Msg(e.Message); }
             return;
         }
+        ShowPropertiesOf(it.Path);
+    }
+
+    // 空白处右键的属性 = 当前文件夹（虚拟命名空间走它的 ShellItem verb）
+    void ShowFolderProperties()
+    {
+        if (curPath.Length == 0) return;
+        if (Xg.IsFs(curPath)) { ShowPropertiesOf(curPath); return; }
+        try { dynamic self = cur.Self; self.InvokeVerb("properties"); } catch (Exception e) { Msg(e.Message); }
+    }
+
+    void ShowPropertiesOf(string path)
+    {
         var sei = new Xg.SHELLEXECUTEINFO();
         sei.cbSize = Marshal.SizeOf(typeof(Xg.SHELLEXECUTEINFO));
         sei.fMask = Xg.SEE_MASK_INVOKEIDLIST;
         sei.hwnd = Handle;
         sei.lpVerb = "properties";
-        sei.lpFile = it.Path;
+        sei.lpFile = path;
         sei.nShow = 1;
         if (!Xg.ShellExecuteEx(ref sei)) Msg("无法打开属性对话框");
     }
@@ -1927,8 +2090,12 @@ class Frm : Form, IMessageFilter
         if (e.KeyCode == Keys.F2) { RenameSelected(); e.Handled = true; return; }
         if (e.KeyCode == Keys.F5) { Populate(); e.Handled = true; return; }
         if (e.KeyCode == Keys.F4) { ToggleView(); e.Handled = true; return; }
-        if (e.KeyCode == Keys.A && e.Control) { foreach (ListViewItem r in lv.Items) r.Selected = true; e.Handled = true; return; }
+        if (e.KeyCode == Keys.A && e.Control) { SelectAll(); e.Handled = true; return; }
         if (e.KeyCode == Keys.C && e.Control && e.Shift) { CopyPaths(); e.Handled = true; return; }
+        if (e.KeyCode == Keys.C && e.Control) { CopySelected(false); e.Handled = true; return; }
+        if (e.KeyCode == Keys.X && e.Control) { CopySelected(true); e.Handled = true; return; }
+        if (e.KeyCode == Keys.V && e.Control) { PasteClipboard(); e.Handled = true; return; }
+        if (e.KeyCode == Keys.Apps) { ShowContextForSelection(); e.Handled = true; return; }
 
         // Ctrl+L：回命令行（列表里现在用字母做输入选择，命令行走这个口）
         if (e.KeyCode == Keys.L && e.Control) { FocusCommand(); e.Handled = true; return; }
@@ -2027,6 +2194,277 @@ class Frm : Form, IMessageFilter
         catch (Exception ex) { Msg(ex.Message); }
     }
 
+    void CopyNames()
+    {
+        var sel = Selected();
+        if (sel.Count == 0) { Msg("没有选中"); return; }
+        var names = new List<string>();
+        foreach (var it in sel) names.Add(it.Name);
+        try { Clipboard.SetText(string.Join("\r\n", names.ToArray())); Msg("已复制 " + names.Count + " 个名称"); }
+        catch (Exception ex) { Msg(ex.Message); }
+    }
+
+    // ---------------------------------------------------------------- 剪贴板（文件）/ 新建 / 打开方式
+    // 走 shell 的 CF_HDROP + "Preferred DropEffect"：资源管理器认这份剪贴板，
+    // 反过来资源管理器 Ctrl+C 的文件 xg 也能粘贴。effect：1 = 复制，2 = 剪切/移动。
+    void CopySelected(bool cut)
+    {
+        var sel = Selected();
+        var paths = new List<string>();
+        foreach (var it in sel) if (Xg.IsFs(it.Path)) paths.Add(it.Path);
+        if (paths.Count == 0) { Msg(sel.Count == 0 ? "没有选中" : "虚拟命名空间的项不能复制/剪切"); return; }
+        if (!SetClipboardFiles(paths, cut)) return;
+        Msg((cut ? "已剪切 " : "已复制 ") + paths.Count + " 项 —— 右键空白处或文件夹 → 粘贴");
+    }
+
+    bool SetClipboardFiles(List<string> paths, bool cut)
+    {
+        try
+        {
+            var sc = new System.Collections.Specialized.StringCollection();
+            foreach (var p in paths) sc.Add(p);
+            var data = new DataObject();
+            data.SetFileDropList(sc);
+            data.SetData("Preferred DropEffect", new MemoryStream(BitConverter.GetBytes(cut ? 2 : 1)));
+            Clipboard.SetDataObject(data, true);
+            return true;
+        }
+        catch (Exception ex) { Msg("写剪贴板失败: " + ex.Message); return false; }
+    }
+
+    bool ClipboardHasFiles()
+    {
+        try { return Clipboard.ContainsFileDropList(); } catch { return false; }
+    }
+
+    List<string> ClipboardFiles(out bool cut)
+    {
+        cut = false;
+        var files = new List<string>();
+        try
+        {
+            if (!Clipboard.ContainsFileDropList()) return files;
+            try
+            {
+                var d = Clipboard.GetDataObject();
+                var ms = d == null ? null : d.GetData("Preferred DropEffect") as MemoryStream;
+                if (ms != null)
+                {
+                    byte[] buf = ms.ToArray();
+                    if (buf.Length >= 4 && (BitConverter.ToInt32(buf, 0) & 2) == 2) cut = true;
+                }
+            }
+            catch { }
+            foreach (string p in Clipboard.GetFileDropList()) if (!string.IsNullOrEmpty(p)) files.Add(p);
+        }
+        catch { }
+        return files;
+    }
+
+    void PasteClipboard() { PasteInto(curPath); }
+
+    void PasteIntoSelectedFolder()
+    {
+        var it = SelectedOne();
+        if (it == null || !it.IsFolder || !Xg.IsFs(it.Path)) { Msg("粘贴到此处：先选中一个文件夹"); return; }
+        PasteInto(it.Path);
+    }
+
+    void PasteInto(string dir)
+    {
+        if (!Xg.IsFs(dir) || !Directory.Exists(dir)) { Msg("当前不是文件系统位置"); return; }
+        bool cut;
+        var files = ClipboardFiles(out cut);
+        if (files.Count == 0) { Msg("剪贴板里没有文件"); return; }
+
+        var created = new List<string>();
+        var errs = new List<string>();
+        int ok = PastePaths(dir, files, cut, created, errs);
+        if (cut && ok > 0) { try { Clipboard.Clear(); } catch { } }
+
+        bool inPlace = false;
+        try { inPlace = Xg.IsFs(curPath) && string.Equals(NormDir(curPath), NormDir(dir), StringComparison.OrdinalIgnoreCase); } catch { }
+        Populate();
+        if (inPlace) SelectPaths(created);
+        Msg((cut ? "已移动 " : "已复制 ") + ok + " 项 → " + dir + (errs.Count > 0 ? "，失败 " + errs.Count : ""));
+        if (errs.Count > 0)
+            MessageBox.Show("有 " + errs.Count + " 项没能粘贴：\n\n" + string.Join("\n", errs.Take(6).ToArray()) +
+                            (errs.Count > 6 ? "\n…" : ""), "粘贴失败", MessageBoxButtons.OK, MessageBoxIcon.Error);
+    }
+
+    // 目录规范化：去掉尾随 \（盘根 "D:\" 保留），避免 Path.Combine("D:", name) 变成相对路径
+    static string NormDir(string p)
+    {
+        string f = Path.GetFullPath(p);
+        if (f.Length > 3) f = f.TrimEnd('\\');
+        return f;
+    }
+
+    // 真正干活的静态核心：selftest 直接调它，不碰剪贴板
+    int PastePaths(string dir, List<string> srcs, bool move, List<string> created, List<string> errs)
+    {
+        string fullDir = NormDir(dir);
+        string dirPrefix = fullDir.EndsWith("\\") ? fullDir : fullDir + "\\";
+        int ok = 0;
+        foreach (var src in srcs)
+        {
+            string name = null;
+            try
+            {
+                if (src == null) continue;
+                name = Path.GetFileName(src.TrimEnd('\\'));
+                bool isDir = Directory.Exists(src);
+                bool isFile = !isDir && File.Exists(src);
+                if (!isDir && !isFile) { errs.Add((name ?? src) + " —— 源不存在"); continue; }
+                if (name.Length == 0) { errs.Add(src + " —— 无效的源"); continue; }
+
+                string fullSrc = NormDir(src);
+                string dst = Path.Combine(fullDir, name);
+                if (string.Equals(fullSrc, dst, StringComparison.OrdinalIgnoreCase))
+                {
+                    if (move) { ok++; continue; }           // 原地移动：无事可做
+                    dst = UniqueCopyPath(fullDir, name, isDir);   // 原地复制：出"副本"
+                }
+                else if (Exists(dst))
+                {
+                    if (move) { errs.Add(name + " —— 目标已存在同名项"); continue; }
+                    dst = UniqueCopyPath(fullDir, name, isDir);
+                }
+                if (isDir && dirPrefix.StartsWith(fullSrc.EndsWith("\\") ? fullSrc : fullSrc + "\\", StringComparison.OrdinalIgnoreCase))
+                { errs.Add(name + " —— 不能粘贴到它自己里面"); continue; }
+
+                if (move) MovePath(src, dst, isDir);
+                else if (isDir) CopyDir(src, dst);
+                else File.Copy(src, dst, false);
+
+                created.Add(dst);
+                ok++;
+            }
+            catch (Exception ex) { errs.Add((name ?? src ?? "?") + " —— " + ex.Message); }
+        }
+        return ok;
+    }
+
+    // 同盘 Directory.Move / File.Move；跨盘会抛 IOException，退回"复制 + 删源"
+    void MovePath(string src, string dst, bool isDir)
+    {
+        try { if (isDir) Directory.Move(src, dst); else File.Move(src, dst); }
+        catch (IOException)
+        {
+            if (isDir) CopyDir(src, dst); else File.Copy(src, dst, false);
+            if (isDir) Directory.Delete(src, true); else File.Delete(src);
+        }
+    }
+
+    static bool Exists(string p) { return File.Exists(p) || Directory.Exists(p); }
+
+    // 同名冲突：照资源管理器的"name - 副本" / "name - 副本 (2)"
+    static string UniqueCopyPath(string dir, string name, bool isDir)
+    {
+        string baseName = isDir ? name : Path.GetFileNameWithoutExtension(name);
+        string ext = isDir ? "" : Path.GetExtension(name);
+        string cand = baseName + " - 副本" + ext;
+        int n = 2;
+        while (Exists(Path.Combine(dir, cand)))
+        {
+            cand = baseName + " - 副本 (" + n + ")" + ext;
+            n++;
+        }
+        return Path.Combine(dir, cand);
+    }
+
+    // 新建 / 快捷方式的唯一名字："新建文件夹" → "新建文件夹 (2)"
+    static string UniqueNewName(string dir, string baseName, string ext)
+    {
+        string cand = baseName + ext;
+        int n = 2;
+        while (Exists(Path.Combine(dir, cand)))
+        {
+            cand = baseName + " (" + n + ")" + ext;
+            n++;
+        }
+        return cand;
+    }
+
+    void NewItem(bool folder)
+    {
+        if (!Xg.IsFs(curPath)) { Msg("当前是虚拟命名空间，不能新建"); return; }
+        try
+        {
+            string name = UniqueNewName(curPath, folder ? "新建文件夹" : "新建文本文档", folder ? "" : ".txt");
+            string full = Path.Combine(curPath, name);
+            if (folder) Directory.CreateDirectory(full); else File.WriteAllText(full, "");
+            Populate();
+            SelectPaths(new List<string> { full });
+            Msg((folder ? "新建文件夹: " : "新建文本文档: ") + name + "（F2 重命名）");
+        }
+        catch (Exception ex) { Msg("新建失败: " + ex.Message); }
+    }
+
+    void SelectPaths(List<string> full)
+    {
+        var want = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var p in full) if (p != null) want.Add(p);
+        if (want.Count == 0) return;
+        lv.BeginUpdate();
+        lv.SelectedItems.Clear();
+        foreach (ListViewItem row in lv.Items)
+        {
+            var it = row.Tag as Xg.Item;
+            if (it == null || it.Path == null || !want.Contains(it.Path)) continue;
+            row.Selected = true;
+            row.Focused = true;
+            lv.EnsureVisible(row.Index);
+        }
+        lv.EndUpdate();
+        UpdateStatus();
+    }
+
+    void SelectAll()
+    {
+        lv.BeginUpdate();
+        foreach (ListViewItem r in lv.Items) r.Selected = true;
+        lv.EndUpdate();
+        UpdateStatus();
+    }
+
+    // Shell 的「打开方式…」对话框（openas verb）
+    void OpenWithDialog()
+    {
+        var it = SelectedOne();
+        if (it == null || it.IsFolder || !Xg.IsFs(it.Path)) { Msg("打开方式只支持单个文件"); return; }
+        try
+        {
+            var psi = new ProcessStartInfo(it.Path);
+            psi.Verb = "openas";
+            psi.UseShellExecute = true;
+            Process.Start(psi);
+            Msg("打开方式: " + it.Name);
+        }
+        catch (Exception ex) { Msg("打开方式失败: " + ex.Message); }
+    }
+
+    // .lnk：名字照资源管理器的「<原名> - 快捷方式.lnk」
+    void CreateShortcut()
+    {
+        var it = SelectedOne();
+        if (it == null || !Xg.IsFs(it.Path) || !Xg.IsFs(curPath)) { Msg("创建快捷方式只支持文件系统对象"); return; }
+        try
+        {
+            string name = UniqueNewName(curPath, it.Name + " - 快捷方式", ".lnk");
+            string lnk = Path.Combine(curPath, name);
+            dynamic ws = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell"));
+            dynamic sc = ws.CreateShortcut(lnk);
+            sc.TargetPath = it.Path;
+            try { sc.WorkingDirectory = it.IsFolder ? it.Path : Path.GetDirectoryName(it.Path); } catch { }
+            sc.Save();
+            Populate();
+            SelectPaths(new List<string> { lnk });
+            Msg("已创建快捷方式: " + name);
+        }
+        catch (Exception ex) { Msg("创建快捷方式失败: " + ex.Message); }
+    }
+
     void ToggleView()
     {
         details = !details;
@@ -2122,6 +2560,17 @@ class Frm : Form, IMessageFilter
         if (e.KeyCode == Keys.F2 && txtCmd.TextLength == 0) { RenameSelected(); e.Handled = true; return; }
         if (e.KeyCode == Keys.F4) { ToggleView(); e.Handled = true; return; }
         if (e.KeyCode == Keys.F5) { Populate(); e.Handled = true; return; }
+
+        // 命令行空着时，剪贴板快捷键作用在列表选中项上（和 Delete / F2 一个规则）
+        if (e.Control && txtCmd.TextLength == 0)
+        {
+            if (e.KeyCode == Keys.C && e.Shift) { CopyPaths(); e.Handled = true; return; }
+            if (e.KeyCode == Keys.C) { CopySelected(false); e.Handled = true; return; }
+            if (e.KeyCode == Keys.X) { CopySelected(true); e.Handled = true; return; }
+            if (e.KeyCode == Keys.V) { PasteClipboard(); e.Handled = true; return; }
+            if (e.KeyCode == Keys.A) { SelectAll(); e.Handled = true; return; }
+        }
+        if (e.KeyCode == Keys.Apps && txtCmd.TextLength == 0) { ShowContextForSelection(); e.Handled = true; return; }
 
         // 翻页键也转给列表（焦点默认在命令行，否则 35 项只能看到头几行）
         if ((e.KeyCode == Keys.PageDown || e.KeyCode == Keys.PageUp) && txtCmd.TextLength == 0)
@@ -3048,13 +3497,103 @@ class Frm : Form, IMessageFilter
         sb.AppendLine("arrow up:      sel=" + lv.SelectedItems.Count +
                       " focus=" + (lv.FocusedItem == null ? -1 : lv.FocusedItem.Index));
 
+        // 右键菜单：选中项菜单（打开/打开方式/复制/剪切/复制路径/复制名称/快捷方式...）和空白处菜单
         try
         {
+            ListViewItem fileRow = null;
+            foreach (ListViewItem row in lv.Items)
+            {
+                var it = row.Tag as Xg.Item;
+                if (it != null && !it.IsFolder && Xg.IsFs(it.Path)) { fileRow = row; break; }
+            }
+            lv.SelectedItems.Clear();
+            if (fileRow != null) { fileRow.Selected = true; fileRow.Focused = true; }
+
+            lv.ContextMenuStrip = menu;
             menu.Show(lv, new Point(20, 20));
-            sb.AppendLine("menu: open=" + miOpen.Enabled + " | " + miTerm.Text + " | props=" + miProps.Enabled);
+            sb.AppendLine("menu: open=" + miOpen.Enabled + " | " + miTerm.Text + " | props=" + miProps.Enabled +
+                          " | openas=" + miOpenAs.Enabled + " | copy=" + miCopyFile.Enabled + " | cut=" + miCutFile.Enabled +
+                          " | copyPath=" + miCopyPath.Enabled + " | copyName=" + miCopyName.Enabled +
+                          " | lns=" + miShortcut.Enabled);
+            bool itemOk = fileRow != null && miOpen.Enabled && miOpenAs.Enabled && miCopyFile.Enabled &&
+                          miCutFile.Enabled && miCopyPath.Enabled && miCopyName.Enabled && miShortcut.Enabled &&
+                          miProps.Enabled && miExplorer.Enabled && miTerm.Enabled;
+            CtxCheck(sb, itemOk, "item menu", fileRow == null ? "no file row" : fileRow.Text);
             menu.Close();
+
+            lv.SelectedItems.Clear();
+            lv.ContextMenuStrip = bgMenu;
+            bgMenu.Show(lv, new Point(20, 20));
+            sb.AppendLine("bgmenu: refresh=" + bgRefresh.Enabled + " | paste=" + bgPaste.Enabled +
+                          " | newFolder=" + bgNewFolder.Enabled + " | newFile=" + bgNewFile.Enabled +
+                          " | all=" + bgSelectAll.Enabled + " | explorer=" + bgExplorer.Enabled +
+                          " | props=" + bgProps.Enabled);
+            bool bgOk = bgRefresh.Enabled && bgNewFolder.Enabled && bgNewFile.Enabled && bgSelectAll.Enabled &&
+                        bgTerm.Enabled && bgExplorer.Enabled && bgProps.Enabled && bgPaste.Enabled == ClipboardHasFiles();
+            CtxCheck(sb, bgOk, "bg menu", "curPath=" + curPath);
+            bgMenu.Close();
         }
         catch (Exception ex) { sb.AppendLine("menu EXCEPTION " + ex.Message); }
+
+        // 右键里的文件操作（静态核心，不碰剪贴板）：复制 / 重名出"副本" / 剪切 / 新建名字
+        string ctxDir = null;
+        try
+        {
+            ctxDir = Path.Combine(curPath, "__xg_ctx_tmp");
+            if (Directory.Exists(ctxDir)) Directory.Delete(ctxDir, true);
+            Directory.CreateDirectory(ctxDir);
+            string srcFile = Path.Combine(ctxDir, "a.txt");
+            File.WriteAllText(srcFile, "a\r\n");
+            string destDir = Path.Combine(ctxDir, "dest");
+            Directory.CreateDirectory(destDir);
+            var created = new List<string>();
+            var errs = new List<string>();
+
+            int c1 = PastePaths(destDir, new List<string> { srcFile }, false, created, errs);
+            CtxCheck(sb, c1 == 1 && File.Exists(Path.Combine(destDir, "a.txt")) && errs.Count == 0,
+                     "paste copy", "ok=" + c1 + " exists=" + File.Exists(Path.Combine(destDir, "a.txt")) + " errs=" + errs.Count);
+
+            created.Clear(); errs.Clear();
+            int c2 = PastePaths(destDir, new List<string> { srcFile }, false, created, errs);
+            bool dup = File.Exists(Path.Combine(destDir, "a - 副本.txt"));
+            CtxCheck(sb, c2 == 1 && dup && errs.Count == 0, "paste copy conflict -> 副本",
+                     "ok=" + c2 + " dup=" + dup + " errs=" + errs.Count);
+
+            created.Clear(); errs.Clear();
+            int c3 = PastePaths(ctxDir, new List<string> { srcFile }, false, created, errs);
+            bool dup2 = File.Exists(Path.Combine(ctxDir, "a - 副本.txt"));
+            CtxCheck(sb, c3 == 1 && dup2 && File.Exists(srcFile), "paste copy same dir -> 副本",
+                     "ok=" + c3 + " dup=" + dup2);
+
+            created.Clear(); errs.Clear();
+            int c4 = PastePaths(destDir, new List<string> { srcFile }, true, created, errs);
+            CtxCheck(sb, c4 == 0 && errs.Count == 1 && File.Exists(srcFile), "paste move conflict keeps source",
+                     "ok=" + c4 + " errs=" + errs.Count + " src=" + File.Exists(srcFile));
+
+            string sub = Path.Combine(ctxDir, "sub");
+            Directory.CreateDirectory(sub);
+            File.WriteAllText(Path.Combine(sub, "b.txt"), "b\r\n");
+            created.Clear(); errs.Clear();
+            int c5 = PastePaths(destDir, new List<string> { sub }, true, created, errs);
+            bool moved = !Directory.Exists(sub) && File.Exists(Path.Combine(destDir, "sub", "b.txt"));
+            CtxCheck(sb, c5 == 1 && moved && errs.Count == 0, "paste move dir",
+                     "ok=" + c5 + " moved=" + moved + " errs=" + errs.Count);
+
+            string nf1 = UniqueNewName(destDir, "新建文件夹", "");
+            Directory.CreateDirectory(Path.Combine(destDir, nf1));
+            string nf2 = UniqueNewName(destDir, "新建文件夹", "");
+            CtxCheck(sb, nf1 == "新建文件夹" && nf2 == "新建文件夹 (2)", "new name unique", nf1 + " -> " + nf2);
+        }
+        catch (Exception ex) { sb.AppendLine("ctx EXCEPTION " + ex.Message); }
+        finally
+        {
+            try
+            {
+                if (ctxDir != null && Directory.Exists(ctxDir)) Directory.Delete(ctxDir, true);
+                Populate();
+            }
+            catch { }
+        }
 
         if (lv.Items.Count > 0)
         {
@@ -3322,6 +3861,12 @@ class Frm : Form, IMessageFilter
         bool ok = got == expect;
         sb.AppendLine((ok ? "start ok:  " : "FAIL start: ") + what + " -> " + got +
                       (ok ? "" : "  (expect " + expect + ")"));
+    }
+
+    // 自检用：右键菜单 / 文件操作，一行 ctx ok / 一行 FAIL（build.ps1 -Test 会把 FAIL 当失败）
+    void CtxCheck(StringBuilder sb, bool ok, string what, string detail)
+    {
+        sb.AppendLine((ok ? "ctx ok:  " : "FAIL ctx: ") + what + (detail == null ? "" : " -> " + detail));
     }
 
     // 自检用：当前焦点行的名字

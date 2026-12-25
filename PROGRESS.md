@@ -1,7 +1,7 @@
 # 进度存档 / 下次从这里接着 debug
 
-> 存档时间：2026-12-21 · 仓库：`tongriyaotxt/bash-explorer`（private，main）
-> 代码全在 `D:\项目\闲扯\explorer-bash`。最近一轮动 `xs/xg.cs`、`build.ps1`、`xs/xg.cmd` + 文档
+> 存档时间：2026-12-25 · 仓库：`tongriyaotxt/bash-explorer`（private，main）
+> 代码全在 `D:\项目\闲扯\explorer-bash`。最近一轮动 `xs/xg.cs` + 文档
 > （`xs/XG.md`、`README.md`、本文件）；`main` 与 `origin/main` 同步。
 
 ---
@@ -18,6 +18,45 @@
 | **xc** | 驱动真 Explorer | ✅ 可用 | `xc`（锁定一个窗口） |
 | **xs** | 终端 TUI | ✅ 可用 | `xs` / `xsw`（WT 里） |
 | **xg** | WinForms 图形界面 | ✅ 可用 | `xg` / `xg --run "ic;sort size"` |
+
+---
+
+## 2026-12-25 这轮：右键菜单补全（复制/剪切/粘贴、新建、打开方式、空白处菜单）
+
+**需求**：继续 xg 的 debug —— 使用中发现右键功能不全。
+
+**做法**（`xs/xg.cs`）：
+
+1. 拆成两个菜单：`menu`（选中项）+ `bgMenu`（空白处 / 当前文件夹）。右键点空白先清空选区；
+   点未选中的项先切换成它，点已在选区里的项保留整个多选。菜单选择放在 `LvMouseDown`
+   （WM_CONTEXTMENU 之前），键盘 Apps 键走 `ShowContextForSelection()`。
+2. 选中项菜单补齐：`打开方式…`（Shell `openas`）、`在资源管理器中打开`（文件夹项）、
+   `复制` `Ctrl+C` / `剪切` `Ctrl+X` / `粘贴到此处`（单选文件夹）、`复制名称`、
+   `创建快捷方式`（`WScript.Shell` 写 `.lnk`）；`用系统程序打开` 改成只在有文件时启用；
+   `在资源管理器中显示` 支持多选（同一父目录，`/select,"a","b"`，`LaunchExplorer` 改成 `string[]`）。
+3. 空白处菜单：`刷新` `F5`、`粘贴` `Ctrl+V`、`新建文件夹`、`新建文本文档`、`全选` `Ctrl+A`、
+   `在此处打开终端`、`在资源管理器中打开`、`属性`（当前文件夹，虚拟命名空间走 `Self.InvokeVerb`）。
+4. 剪贴板走 **shell 剪贴板**：`CF_HDROP` + `Preferred DropEffect`（1 复制 / 2 剪切），
+   和资源管理器互通。`PastePaths`（静态核心）负责：同名冲突出 `name - 副本` / `name - 副本 (2)`、
+   剪切遇同名报错保留源、禁止粘到自己里面、原地复制出副本、跨盘 `MovePath` 退回"复制 + 删源"、
+   `NormDir` 保留盘根 `D:\`（否则 `Path.Combine("D:", name)` 会变成相对路径）。
+   `NewItem` 用 `UniqueNewName` 去重（`新建文件夹 (2)`），`SelectPaths` 建完选中新项。
+5. 自检新增 `ctx ok` 8 条：两个菜单的启用状态、复制、复制冲突出副本、同目录复制出副本、
+   剪切冲突保源、剪切目录、新建名字去重（`build.ps1 -Test` 的 `FAIL` 门槛继续生效）。
+
+**验证**：
+
+- `build.ps1 -Test` 全绿（`ctx ok` ×8、Defender 干净、无 `EXCEPTION`/`FAIL`）。
+- 反射加载编译后的 `xg.cs`（窗口 `Opacity=0`，不在用户桌面上弹窗）跑真实代码路径：
+  `CopySelected(false/true)` 写进剪贴板的 `CF_HDROP` 与 `Preferred DropEffect` 分别为 1 / 2；
+  `PasteInto` 产出 `alpha - 副本.txt`；剪切粘贴到 `sub` 后源消失、剪贴板清空；
+  `NewItem` 建出文件夹与 `新建文本文档.txt`；`LvKeyDown` 的 `Ctrl+C`/`Ctrl+V` 走通；
+  `CreateShortcut` 产出 `sub - 快捷方式.lnk`；`LvMouseDown` 右击项 / 空白分别挂上 `menu` / `bgMenu`、
+  空白清选区、点未选中项切换选区。
+- 未做：当时桌面上有用户通话，没有在可见桌面上弹菜单 / 资源管理器窗口做肉眼验收；
+  多选 `/select,"a","b"` 依赖 Explorer 支持多路径 `/select,`，未单独打窗口验证（待核实）。
+
+**提交**：`fix(xg): complete the right-click menu (copy/cut/paste, new, open with, background menu)`（本轮）
 
 ---
 
@@ -135,9 +174,13 @@ Windows Terminal 本身）照常能用，别受影响。
 
 - **列头排序**：点列头排序，再点反向；表头 `▲ / ▼`；目录恒在前，同组内反向。
   命令行 `sort name|date|type|size [asc|desc]`。排序不再重新枚举目录（只重排内存里的 items）。
-- **右键菜单**（深色）：打开 / 在此处打开终端（`wt -d`，回退 `cmd`）/ 在资源管理器中显示（`/select`，
-  与 `ex -s` 共用 `LaunchExplorer`）
-  / 复制路径 / 重命名 / 移到回收站 / 永久删除 / 属性（`ShellExecuteEx` + `SEE_MASK_INVOKEIDLIST`）。
+- **右键菜单**（深色，2026-12-25 补全）：选中项：打开 / 打开方式…（`openas`）/ 用系统程序打开 /
+  在资源管理器中打开（文件夹）/ 在资源管理器中显示（`/select`，多选同父目录一起，与 `ex -s` 共用
+  `LaunchExplorer`）/ 在此处打开终端（`wt -d`，回退 `cmd`）/ 复制 / 剪切 / 粘贴到此处 /
+  复制路径 / 复制名称 / 创建快捷方式 / 重命名 / 移到回收站 / 永久删除 / 属性
+  （`ShellExecuteEx` + `SEE_MASK_INVOKEIDLIST`）。空白处：刷新 / 粘贴 / 新建文件夹 / 新建文本文档 /
+  全选 / 在此处打开终端 / 在资源管理器中打开 / 属性。复制/剪切走 shell 剪贴板
+  （`CF_HDROP` + `Preferred DropEffect`），重名出"副本"，剪切冲突保源。
 - **工具条**：`← → ↑ ⟳` + 视图按钮（文字跟随当前视图）。
 - **面包屑**：路径按 `\` 拆成可点段；`::` / `shell:` 虚拟位置整体显示。
 - **图标视图真缩略图**：默认 96 逻辑像素（150% → 144px），档位见下；`IShellItemImageFactory` →
@@ -198,11 +241,13 @@ Windows Terminal 本身）照常能用，别受影响。
 3. **高 DPI**：只验过 150%；175% / 200% 与实际 100% 都没验（`scale` 全部乘过，理论上没问题）。
 4. **列头主题**：明细视图列头还是系统亮色，和深色主题不搭；要自绘 `NM_CUSTOMDRAW`。
 5. **xs**：TUI 里的选中项还没有"批量操作"（只有 cd/open）。
-6. 可选：图标视图的标签换行/双行省略；拖放（`IDropTarget`）；`Ctrl+C/Ctrl+V` 走 shell 剪贴板。
-7. **`ex` 的边角**：现在只吃第一个参数（多选/多目录不会一次开一堆）；右键菜单还缺
-   「**在此处**打开资源管理器」（现有的「在资源管理器中显示」是定位选中项，不是把当前目录开出来）。
+6. 可选：图标视图的标签换行/双行省略；拖放（`IDropTarget`）。
+7. **`ex` 的边角**：现在只吃第一个参数（多选/多目录不会一次开一堆）。（右键「在此处打开资源管理器」
+   和「在资源管理器中显示」的多选定位已在 2026-12-25 补上。）
 8. **补全前缀歧义**：`ex` 与 `explorer` 互为前缀，Tab 停在 `ex` 不动（和 `term`/`terminal` 同一个毛病）；
    要么把 `explorer` 从候选里撤掉只留分发别名，要么改叫 `expl`。
+9. **右键还差的长尾**：多选「属性」（系统合并属性页，`SHMultiFileProperties` / IDataObject 未打通）、
+   压缩为 zip / 解压、发送到、复制/剪切大目录时的进度与取消（现在同步跑在 UI 线程）。
 
 ---
 
@@ -263,6 +308,8 @@ xs\xs.exe -c "ls"
 | `xc.ps1` | 只认锁定的 HWND，窗口关闭立刻报错，绝不换窗口 |
 | `xs.cs` TUI | `C_OFF` 必须 `ESC[0m`；控制键要走 `KeyChar` 回退分支 |
 | `xg.cs` `LaunchExplorer` | `explorer.exe /select,"路径"` 逗号后**不能有空格**；`QArg` 只负责加引号；`XG_EX_DRY` 只记一行不启动，自检靠它避免真弹窗 |
+| `xg.cs` 右键菜单 | `menu`（选中项）/ `bgMenu`（空白处）两个实例；`ContextMenuStrip` 必须在 `WM_CONTEXTMENU` 之前定好 → 放 `MouseDown`（放 MouseUp 太晚/事件顺序不可靠）；`Opening` 里才更新 Enabled/Visible |
+| `xg.cs` 文件剪贴板 | `CF_HDROP` + `Preferred DropEffect`（`MemoryStream`，1 复制 / 2 剪切）；`Clipboard.SetDataObject(data, true)` 才持久；`NormDir` 要把盘根 `D:\` 保住，否则 `Path.Combine("D:", name)` 是相对路径 |
 | `xg.cs` `OpenWt` / `OpenExplorerAt` | 「从这里开出去」共用同一套目标判定顺序（文件系统路径 → 显示名 → 报错）；以后再加同类命令照抄这段，别再写第二份 |
 | 测试 `--run` | `--run` 的脚本必须是**一个** argv。`Start-Process -ArgumentList '--run','ex -s a.txt',dir` 会被拆成多个参数（`-s` 变成 xg 自己的参数，命令看着"没生效"）；要用 `ProcessStartInfo.Arguments = '--run "ex -s a.txt" "dir"'` |
 
