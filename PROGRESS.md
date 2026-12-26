@@ -19,13 +19,18 @@
 2. **hist 查询窗**：`HistList : ListBox` 截 `WM_CHAR`，焦点在列表里直接打字也往查询框追加关键词
    （不再走 ListBox 原生整条路径前缀查找）；`Backspace` 删一个字符；`Esc` 有查询先清空、空了才关；
    `↑` 在第一行回查询框、`Ctrl+F` 聚焦查询框；底部提示写明玩法。
-3. **撤销 / 重做**：`UndoOp` 栈（上限 100）+ `ProcessCmdKey` 接 `Ctrl+Z` / `Ctrl+Shift+Z` / `Ctrl+Y`
+3. **撤销 / 重做（统一动作历史）**：`UndoOp` 栈（上限 100）+ `ProcessCmdKey` 接 `Ctrl+Z` / `Ctrl+Shift+Z` / `Ctrl+Y`
    （命令行有字时 `Ctrl+Z` 留给 TextBox 撤销文字）；空白处右键菜单顶部加「撤销 / 重做」。
-   覆盖：重命名（`RenameTo`）、新建（`NewItem` / `mkdir` / `touch` 新建时）、粘贴（`PastePaths` 记 pairs；
-   `PasteInto` / 无覆盖的 `cp` / `mv`）、移到回收站（`DeleteItems` 记原路径）。
+   第一版只撤文件操作，用户澄清要「撤销上一步动作（比如从这个目录进到另一个）」后改成统一动作历史：
+   `UiState` 快照（目录 + 后退/前进列表 + 视图/排序/图标大小/ta 模式 + 选中项）→ `PushUiUndo` / `ApplyUiState`；
+   导航（`LoadFolder` / `GoBack` / `GoForward` / `Roots`）、视图（`ToggleView` / `ic` / `ls` / `SetIconSize` / `ta`）、
+   排序（`ColumnClick` / `SortCmd`）、选择（`sel` / `cat` / 全选）都进同一个栈；撤销/重做导航时 `suppressTouch`
+   不刷历史次数。文件操作仍用闭包：重命名（`RenameTo`）、新建（`NewItem` / `mkdir` / `touch` 新建时）、
+   粘贴（`PastePaths` 记 pairs；`PasteInto` / 无覆盖的 `cp` / `mv`）、移到回收站（`DeleteItems` 记原路径）。
    撤销回收站删除用 Shell 回收站（Namespace 10）项的 `System.Recycle.DeletedFrom` + 名字匹配，
    按本地化动词名找「还原 / Restore…」后 `DoIt()`；撤销复制把副本送回收站；撤销移动挪回原处。
    永久删除（`rm` / `Shift+Delete`）不登记，覆盖式 `cp` 也不登记（无法恢复原内容）。
+   初始定位和 `Populate` 刷新不算动作；纯鼠标/方向键挪选中、输入搜索不单独入栈。
 4. **从图标回列表**：本来就能——`F4` / 工具条视图按钮 / 命令行 `ls`；自检补了一条 F4 真走
    `LvKeyDown` 从图标视图回到明细（`view ok`），帮助和文档里也写清楚。
 5. **help**：状态栏的那一长行换成 `HelpForm`（深色、可滚动 RichTextBox、按用途分组 + 快捷键 + 说明），
@@ -35,8 +40,8 @@
 
 - `build.ps1 -Test` 全绿：无 `FAIL` / `EXCEPTION`，Defender 干净，wt 起点断言照旧。
 - 新增自检：`hist kw ok`（多关键词 AND）、`hist form ok`（真 `WM_CHAR` 进 HistList → 追加 / Backspace / Esc 清空）、
-  `help ok`（chars=1501 lines=57，含 Ctrl+Z / F4）、`view ok`（F4 icon→details）、
-  `undo ok` ×5（重命名 / 新建 + Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z / 粘贴复制 / 粘贴移动 / 回收站还原）。
+  `help ok`（可滚动帮助窗文本完整、含 Ctrl+Z / F4）、`view ok`（F4 icon→details）、
+  `undo ok` ×7（重命名 / **导航** / **视图+排序** / 新建 + Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z / 粘贴复制 / 粘贴移动 / 回收站还原）。
 - 构建期间用户有 xg 窗口在跑：先把旧 exe 改名（`xg.exe.old-…` / `xg.exe.prev`）腾出路径再换新，
   没关用户的窗口；`xg.exe.prev` 里是 12/25 的产物，`xg.exe.old-20261227-0303` 是当轮撤销版的产物。
 

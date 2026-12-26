@@ -569,15 +569,30 @@ class Frm : Form, IMessageFilter
     List<Xg.Item> allItems = new List<Xg.Item>();
 
     // ---- 撤销 / 重做（Ctrl+Z / Ctrl+Shift+Z、Ctrl+Y）
-    //   GUI 文件操作（重命名 / 新建 / 粘贴 / 移到回收站）入栈，Undo/Redo 返回 null 表示成功
+    //   统一动作历史：导航、视图/排序/图标大小/选中、文件操作都进同一个栈；
+    //   Undo/Redo 返回 null 表示成功，否则是错误说明
     class UndoOp
     {
         public string Label;
         public Func<string> Undo;
         public Func<string> Redo;
+        public bool Ui;                    // true = 闭包自己恢复界面，UndoLast/RedoLast 不再 Populate
+    }
+    // 界面状态快照（导航 + 导航历史 + 视图/排序/图标大小/ta 模式 + 选中项）
+    class UiState
+    {
+        public bool Roots;
+        public string Path;
+        public List<string> Back, Forward;
+        public bool Details;
+        public int IconPx, SortCol;
+        public bool SortAsc, TaSearch;
+        public List<string> Selected;
     }
     readonly List<UndoOp> undoStack = new List<UndoOp>();
     readonly List<UndoOp> redoStack = new List<UndoOp>();
+    bool suppressUndo;                     // 正在做组合动作 / 恢复快照：不往里记
+    bool suppressTouch;                    // 撤销/重做导航时别刷历史次数
 
     public Frm(string start)
     {
@@ -701,6 +716,8 @@ class Frm : Form, IMessageFilter
         FormClosed += delegate { taTimer.Stop(); taPreview.Stop(); DisposePreviewImage(); ClearBigImages(); };
 
         LoadFolder(start);
+        undoStack.Clear();                      // 初始定位不算"动作"
+        redoStack.Clear();
         lv.HandleCreated += delegate { AttachImageLists(); };
         if (lv.IsHandleCreated) AttachImageLists();
     }
@@ -1280,11 +1297,13 @@ class Frm : Form, IMessageFilter
     void ColumnClick(object sender, ColumnClickEventArgs e)
     {
         if (!details) return;
+        UiState before = CaptureUiState();
         if (e.Column == sortCol) sortAsc = !sortAsc;
         else { sortCol = e.Column; sortAsc = true; }
         UpdateHeaders();
         ResortRows();
         Msg("排序：" + ColNames[sortCol] + (sortAsc ? " 升序" : " 降序"));
+        PushUiUndo(before, "排序：" + ColNames[sortCol] + (sortAsc ? " 升序" : " 降序"));
     }
 
     void ResortRows()
@@ -1337,6 +1356,7 @@ class Frm : Form, IMessageFilter
     // ---------------------------------------------------------------- folder
     void LoadFolder(string path)
     {
+        UiState beforeUi = suppressUndo ? null : CaptureUiState();
         dynamic f = null;
         try
         {
@@ -1391,8 +1411,10 @@ class Frm : Form, IMessageFilter
             cur = f;
             curPath = np;
             try { curName = (string)f.Self.Name; } catch { curName = np; }
-            if (np != prevPath) History.Touch(np);   // 只记真正换了地方，F5 不刷次数
+            if (np != prevPath && !suppressTouch) History.Touch(np);   // 只记真正换了地方，F5 不刷次数
             Populate();
+            if (beforeUi != null && !suppressUndo && np != prevPath)
+                PushUiUndo(beforeUi, "前往 " + curName);
         }
         catch (Exception e) { Msg(e.Message); }
     }
@@ -1671,6 +1693,89 @@ class Frm : Form, IMessageFilter
         redoStack.Clear();
     }
 
+    static bool SameList(List<string> a, List<string> b)
+    {
+        if (a == null || b == null) return a == b;
+        if (a.Count != b.Count) return false;
+        for (int i = 0; i < a.Count; i++) if (a[i] != b[i]) return false;
+        return true;
+    }
+
+    UiState CaptureUiState()
+    {
+        var st = new UiState();
+        st.Roots = rootsView;
+        st.Path = curPath;
+        st.Back = new List<string>(back);
+        st.Forward = new List<string>(forward);
+        st.Details = details;
+        st.IconPx = iconPx;
+        st.SortCol = sortCol;
+        st.SortAsc = sortAsc;
+        st.TaSearch = taSearch;
+        st.Selected = new List<string>();
+        foreach (var it in Selected())
+            if (it != null && it.Path != null) st.Selected.Add(it.Path);
+        return st;
+    }
+
+    static bool SameUiState(UiState a, UiState b)
+    {
+        return a.Roots == b.Roots && a.Path == b.Path && a.Details == b.Details && a.IconPx == b.IconPx &&
+               a.SortCol == b.SortCol && a.SortAsc == b.SortAsc && a.TaSearch == b.TaSearch &&
+               SameList(a.Back, b.Back) && SameList(a.Forward, b.Forward) && SameList(a.Selected, b.Selected);
+    }
+
+    // 界面动作入栈：before 是动作前的快照，动作做完后抓 after；没变化就不记
+    void PushUiUndo(UiState before, string label)
+    {
+        if (suppressUndo || before == null) return;
+        UiState after = CaptureUiState();
+        if (SameUiState(before, after)) return;
+        var op = new UndoOp();
+        op.Label = label;
+        op.Ui = true;
+        op.Undo = delegate { return ApplyUiState(before); };
+        op.Redo = delegate { return ApplyUiState(after); };
+        undoStack.Add(op);
+        if (undoStack.Count > 100) undoStack.RemoveAt(0);
+        redoStack.Clear();
+    }
+
+    // 恢复界面快照：目录、导航历史、视图/排序/图标大小/ta 模式、选中项一起回去
+    string ApplyUiState(UiState st)
+    {
+        bool oldUndo = suppressUndo, oldHist = suppressHistory, oldTouch = suppressTouch;
+        suppressUndo = true;
+        suppressHistory = true;
+        suppressTouch = true;
+        try
+        {
+            details = st.Details;
+            iconPx = st.IconPx;
+            sortCol = st.SortCol;
+            sortAsc = st.SortAsc;
+            taSearch = st.TaSearch;
+            if (btnSize != null) btnSize.Text = IconLabel();
+            back.Clear();
+            foreach (var p in st.Back) back.Add(p);
+            forward.Clear();
+            foreach (var p in st.Forward) forward.Add(p);
+            if (st.Roots) Roots();
+            else LoadFolder(st.Path);
+            if (st.Selected != null && st.Selected.Count > 0) SelectPaths(st.Selected);
+            else { lv.SelectedItems.Clear(); UpdateStatus(); }
+            return (string)null;
+        }
+        catch (Exception ex) { return ex.Message; }
+        finally
+        {
+            suppressUndo = oldUndo;
+            suppressHistory = oldHist;
+            suppressTouch = oldTouch;
+        }
+    }
+
     void UndoLast()
     {
         if (undoStack.Count == 0) { Msg("没有可撤销的操作"); return; }
@@ -1680,7 +1785,7 @@ class Frm : Form, IMessageFilter
         if (!string.IsNullOrEmpty(err)) { Msg("撤销失败: " + op.Label + " —— " + err); return; }
         undoStack.RemoveAt(undoStack.Count - 1);
         redoStack.Add(op);
-        Populate();
+        if (!op.Ui) Populate();
         Msg("已撤销: " + op.Label + "（Ctrl+Shift+Z 重做）");
     }
 
@@ -1693,7 +1798,7 @@ class Frm : Form, IMessageFilter
         if (!string.IsNullOrEmpty(err)) { Msg("重做失败: " + op.Label + " —— " + err); return; }
         redoStack.RemoveAt(redoStack.Count - 1);
         undoStack.Add(op);
-        Populate();
+        if (!op.Ui) Populate();
         Msg("已重做: " + op.Label + "（Ctrl+Z 撤销）");
     }
 
@@ -2350,23 +2455,29 @@ class Frm : Form, IMessageFilter
     void GoBack()
     {
         if (back.Count == 0) { Msg("没有可后退的历史"); return; }
+        UiState before = CaptureUiState();
         string p = back[back.Count - 1];
         back.RemoveAt(back.Count - 1);
         forward.Add(curPath);
+        suppressUndo = true;
         suppressHistory = true;
-        LoadFolder(p);
-        suppressHistory = false;
+        try { LoadFolder(p); }
+        finally { suppressHistory = false; suppressUndo = false; }
+        PushUiUndo(before, "后退到 " + curName);
     }
 
     void GoForward()
     {
         if (forward.Count == 0) { Msg("没有可前进的历史"); return; }
+        UiState before = CaptureUiState();
         string p = forward[forward.Count - 1];
         forward.RemoveAt(forward.Count - 1);
         back.Add(curPath);
+        suppressUndo = true;
         suppressHistory = true;
-        LoadFolder(p);
-        suppressHistory = false;
+        try { LoadFolder(p); }
+        finally { suppressHistory = false; suppressUndo = false; }
+        PushUiUndo(before, "前进到 " + curName);
     }
 
     void GoUp()
@@ -2708,10 +2819,12 @@ class Frm : Form, IMessageFilter
 
     void SelectAll()
     {
+        UiState before = CaptureUiState();
         lv.BeginUpdate();
         foreach (ListViewItem r in lv.Items) r.Selected = true;
         lv.EndUpdate();
         UpdateStatus();
+        PushUiUndo(before, "全选");
     }
 
     // Shell 的「打开方式…」对话框（openas verb）
@@ -2753,6 +2866,7 @@ class Frm : Form, IMessageFilter
 
     void ToggleView()
     {
+        UiState before = CaptureUiState();
         details = !details;
         ApplyView();
         if (lv.Items.Count > 0)
@@ -2761,6 +2875,7 @@ class Frm : Form, IMessageFilter
             lv.Focus();
         }
         Msg(details ? "明细视图（F4 切换）" : "图标视图 · 真缩略图（F4 切换，Ctrl+滚轮 缩放）");
+        PushUiUndo(before, details ? "切到明细视图" : "切到图标视图");
     }
 
     // ---------------------------------------------------------------- 图标尺寸（看大图 / 相片）
@@ -2775,6 +2890,7 @@ class Frm : Form, IMessageFilter
     {
         if (px < 32) px = 32;
         if (px > 256) px = 256;
+        UiState before = CaptureUiState();
         bool changed = px != iconPx || details;   // 在明细视图里点尺寸 → 直接切到图标视图
         iconPx = px;
         if (btnSize != null) btnSize.Text = IconLabel();
@@ -2784,6 +2900,7 @@ class Frm : Form, IMessageFilter
             ApplyView();
         }
         Msg("图标大小 " + iconPx + "px   （Ctrl+滚轮 或 icon " + string.Join("|", Array.ConvertAll(IconSteps, i => i.ToString())) + "）");
+        PushUiUndo(before, "图标大小 " + iconPx + "px");
     }
 
     bool ZoomIcons(int dir)
@@ -3148,7 +3265,15 @@ class Frm : Form, IMessageFilter
         switch (v)
         {
             case "ls": case "dir": case "ll": LsCmd(flags, args, v == "ll"); break;
-            case "ic": case "icons": details = false; ApplyView(); Msg("图标视图 · 真缩略图（Ctrl+滚轮 缩放）"); break;
+            case "ic": case "icons":
+                {
+                    UiState beforeIc = CaptureUiState();
+                    details = false;
+                    ApplyView();
+                    PushUiUndo(beforeIc, "图标视图");
+                    Msg("图标视图 · 真缩略图（Ctrl+滚轮 缩放）");
+                    break;
+                }
             case "cd": CdCmd(a1); break;
             case "pwd": Msg(curPath); break;
             case "up": GoUp(); break;
@@ -3276,16 +3401,24 @@ class Frm : Form, IMessageFilter
 
     void LsCmd(HashSet<char> f, List<string> args, bool longForm)
     {
-        if (args.Count > 0) CdCmd(args[0]);
-        details = true;
-        if (f.Contains('t')) { sortCol = 1; sortAsc = true; }
-        else if (f.Contains('S')) { sortCol = 3; sortAsc = true; }
-        else if (f.Contains('r')) sortAsc = !sortAsc;
-        if ((f.Contains('t') || f.Contains('S')) && f.Contains('r')) sortAsc = false;
-        UpdateHeaders();
-        ApplySort(items);
-        ApplyView();
-        Msg("ls  " + lv.Items.Count + " 项 · " + ColNames[sortCol] + (sortAsc ? " ↑" : " ↓"));
+        UiState before = suppressUndo ? null : CaptureUiState();
+        bool oldSuppress = suppressUndo;
+        suppressUndo = true;                       // `ls 目录` 是一个组合动作，记一条
+        try
+        {
+            if (args.Count > 0) CdCmd(args[0]);
+            details = true;
+            if (f.Contains('t')) { sortCol = 1; sortAsc = true; }
+            else if (f.Contains('S')) { sortCol = 3; sortAsc = true; }
+            else if (f.Contains('r')) sortAsc = !sortAsc;
+            if ((f.Contains('t') || f.Contains('S')) && f.Contains('r')) sortAsc = false;
+            UpdateHeaders();
+            ApplySort(items);
+            ApplyView();
+            Msg("ls  " + lv.Items.Count + " 项 · " + ColNames[sortCol] + (sortAsc ? " ↑" : " ↓"));
+        }
+        finally { suppressUndo = oldSuppress; }
+        if (before != null) PushUiUndo(before, "ls" + (args.Count > 0 ? " " + args[0] : ""));
     }
 
     void MkDirCmd(HashSet<char> f, List<string> args)
@@ -3484,6 +3617,7 @@ class Frm : Form, IMessageFilter
     void CatCmd(string name)
     {
         if (name == null) { Msg("用法: cat 文件"); return; }
+        UiState before = CaptureUiState();
         for (int i = 0; i < lv.Items.Count; i++)
         {
             var it = lv.Items[i].Tag as Xg.Item;
@@ -3495,6 +3629,7 @@ class Frm : Form, IMessageFilter
             SelectOnly(i);
             RenderPreview();
             Msg("cat: " + it.Name + "（正文在右侧预览，前 120 行）");
+            PushUiUndo(before, "预览 " + it.Name);
             return;
         }
         Msg("cat: 没有这个文件: " + name);
@@ -3576,6 +3711,7 @@ class Frm : Form, IMessageFilter
     void SelCmd(string pat)
     {
         if (pat == null) { Msg("用法: sel 名字或 *.md"); return; }
+        UiState before = CaptureUiState();
         var hits = new List<ListViewItem>();
         foreach (ListViewItem r in lv.Items)
         {
@@ -3591,6 +3727,7 @@ class Frm : Form, IMessageFilter
             lv.EnsureVisible(hits[0].Index);
         }
         Msg(hits.Count == 0 ? "没有匹配: " + pat : "选中 " + hits.Count + " 项");
+        PushUiUndo(before, "选择 " + pat);
     }
 
     void IconCmd(List<string> args)
@@ -3617,6 +3754,7 @@ class Frm : Form, IMessageFilter
         else if (key.Length == 0) { col = sortCol; }
         else { Msg("用法: sort name|date|type|size [asc|desc]"); return; }
 
+        UiState before = CaptureUiState();
         bool asc = sortAsc;
         if (key.Length > 0) { sortCol = col; asc = true; }
         if (t.Count > 2)
@@ -3629,10 +3767,12 @@ class Frm : Form, IMessageFilter
         UpdateHeaders();
         ResortRows();
         Msg("排序：" + ColNames[sortCol] + (sortAsc ? " 升序" : " 降序"));
+        PushUiUndo(before, "排序：" + ColNames[sortCol] + (sortAsc ? " 升序" : " 降序"));
     }
 
     void TaCmd(string mode)
     {
+        UiState before = CaptureUiState();
         if (mode != null && mode.Length > 0)
         {
             string m = mode.ToLowerInvariant();
@@ -3645,6 +3785,7 @@ class Frm : Form, IMessageFilter
             ? "search —— 输入即过滤列表（Nautilus 默认）"
             : "select —— 只选中第一个命中，不过滤（Nautilus 补丁）") +
             "   ·   ta search|select 切换");
+        PushUiUndo(before, "typeahead: " + (taSearch ? "search" : "select"));
     }
 
     void OpenNamed(string name)
@@ -4153,6 +4294,37 @@ class Frm : Form, IMessageFilter
                 sb.AppendLine((renOk && renUndo && renRedo ? "undo ok:  " : "FAIL undo: ") +
                               "rename -> rename=" + renOk + " undo=" + renUndo + " redo=" + renRedo);
 
+                // 导航也是动作：进入子目录 → Ctrl+Z 回到上一处 → Ctrl+Shift+Z 再进去
+                string navDir = Path.Combine(undoDir, "nav");
+                Directory.CreateDirectory(navDir);
+                string navBack = curPath;
+                LoadFolder(navDir);
+                bool navIn = string.Equals(curPath, navDir, StringComparison.OrdinalIgnoreCase);
+                UndoLast();
+                bool navUndo = string.Equals(curPath, navBack, StringComparison.OrdinalIgnoreCase);
+                RedoLast();
+                bool navRedo = string.Equals(curPath, navDir, StringComparison.OrdinalIgnoreCase);
+                UndoLast();
+                sb.AppendLine((navIn && navUndo && navRedo ? "undo ok:  " : "FAIL undo: ") +
+                              "navigate -> in=" + navIn + " undo=" + navUndo + " redo=" + navRedo);
+
+                // 视图 / 排序也是动作：ic → 撤销回明细；sort size desc → 撤销回原排序
+                bool d0 = details;
+                int c0 = sortCol;
+                bool a0 = sortAsc;
+                Run("ic");
+                bool d1 = details;
+                UndoLast();
+                bool viewUndo = d1 == !d0 && details == d0 && lv.View == (d0 ? View.Details : View.LargeIcon);
+                RedoLast();
+                bool viewRedo = details == !d0;
+                UndoLast();
+                Run("sort size desc");
+                UndoLast();
+                bool sortUndo = sortCol == c0 && sortAsc == a0;
+                sb.AppendLine((viewUndo && viewRedo && sortUndo ? "undo ok:  " : "FAIL undo: ") +
+                              "view/sort -> viewUndo=" + viewUndo + " viewRedo=" + viewRedo + " sortUndo=" + sortUndo);
+
                 // 新建文件夹：Ctrl+Z 撤销 → Ctrl+Y 重做 → Ctrl+Z → Ctrl+Shift+Z 重做 → Ctrl+Z 收尾
                 NewItem(true);
                 var made = SelectedOne();
@@ -4408,6 +4580,7 @@ class Frm : Form, IMessageFilter
 
     void Roots()
     {
+        UiState beforeUi = suppressUndo ? null : CaptureUiState();
         var roots = new List<Xg.Item>();
         Action<string, string> add = delegate(string n, string p)
         {
@@ -4435,6 +4608,7 @@ class Frm : Form, IMessageFilter
         UpdatePathBar();
         ApplyView();
         Msg("回车进入选中的命名空间");
+        if (beforeUi != null) PushUiUndo(beforeUi, "命名空间根");
     }
 }
 
@@ -4795,7 +4969,7 @@ class HelpForm : Form
         "  Delete — 移到回收站；Shift+Delete — 永久删除",
         "  F2 / F4 / F5 — 重命名 / 切视图 / 刷新",
         "  Ctrl+L — 回到命令行；Ctrl+F — 回到列表继续输入搜索",
-        "  Ctrl+Z — 撤销；Ctrl+Shift+Z / Ctrl+Y — 重做",
+        "  Ctrl+Z — 撤销上一步（导航 / 视图 / 排序 / 选择 / 文件操作）；Ctrl+Shift+Z / Ctrl+Y — 重做",
         "  Ctrl+C / Ctrl+X / Ctrl+V — 复制 / 剪切 / 粘贴文件（shell 剪贴板）",
         "  Ctrl+Shift+C — 复制选中项路径；Ctrl+A — 全选",
         "  Alt+Enter — 属性；Ctrl+滚轮 — 图标视图缩放",
@@ -4804,7 +4978,8 @@ class HelpForm : Form
         "## 说明",
         "  · 列表里直接打字：默认 search 按名字包含关键词过滤；ta select 改成前缀选中。",
         "  · 目录永远排在文件前面；点列头排序。",
-        "  · 撤销覆盖自己做的重命名、新建、粘贴、移到回收站；永久删除（Shift+Delete / rm）不能撤销。",
+        "  · 撤销是统一动作历史：进入目录 / 后退 / 切视图 / 排序 / 图标大小 / 选择 / 重命名 / 新建 / 粘贴 / 移到回收站都能回退；",
+        "    永久删除（Shift+Delete / rm）和外部程序做的事不能撤销。纯鼠标 / 方向键挪选中、输入搜索不单独入栈。",
     };
 
     readonly RichTextBox box = new RichTextBox();
