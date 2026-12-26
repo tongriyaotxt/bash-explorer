@@ -1,8 +1,46 @@
 # 进度存档 / 下次从这里接着 debug
 
-> 存档时间：2026-12-25 · 仓库：`tongriyaotxt/bash-explorer`（private，main）
+> 存档时间：2026-12-27 · 仓库：`tongriyaotxt/bash-explorer`（private，main）
 > 代码全在 `D:\项目\闲扯\explorer-bash`。最近一轮动 `xs/xg.cs` + 文档
 > （`xs/XG.md`、`README.md`、本文件）；`main` 与 `origin/main` 同步。
+
+---
+
+## 2026-12-27 这轮：hist 关键词匹配 + 撤销/重做 + help 帮助窗
+
+**需求**：① `hist` 界面里也能用主列表那套关键词匹配找东西；② `Ctrl+Z` 等快捷键用不了
+（含 `Ctrl+Shift+Z`）；③ 怎么从图标视图变回列表；④ `help` 显示看不全、写得不好。
+
+**做法**（`xs/xg.cs`）：
+
+1. **关键词匹配共用**：`Xg.KeywordMatch(text, query)` —— 不区分大小写、子串命中；空格 / 制表符分隔多个
+   关键词时要求全部命中（顺序随意）。主列表 `ApplyTypeAhead`（search）和 `History.Snapshot` 都改走它；
+   `hist 关键词…` 把多个参数用空格拼成一个查询再匹配。
+2. **hist 查询窗**：`HistList : ListBox` 截 `WM_CHAR`，焦点在列表里直接打字也往查询框追加关键词
+   （不再走 ListBox 原生整条路径前缀查找）；`Backspace` 删一个字符；`Esc` 有查询先清空、空了才关；
+   `↑` 在第一行回查询框、`Ctrl+F` 聚焦查询框；底部提示写明玩法。
+3. **撤销 / 重做**：`UndoOp` 栈（上限 100）+ `ProcessCmdKey` 接 `Ctrl+Z` / `Ctrl+Shift+Z` / `Ctrl+Y`
+   （命令行有字时 `Ctrl+Z` 留给 TextBox 撤销文字）；空白处右键菜单顶部加「撤销 / 重做」。
+   覆盖：重命名（`RenameTo`）、新建（`NewItem` / `mkdir` / `touch` 新建时）、粘贴（`PastePaths` 记 pairs；
+   `PasteInto` / 无覆盖的 `cp` / `mv`）、移到回收站（`DeleteItems` 记原路径）。
+   撤销回收站删除用 Shell 回收站（Namespace 10）项的 `System.Recycle.DeletedFrom` + 名字匹配，
+   按本地化动词名找「还原 / Restore…」后 `DoIt()`；撤销复制把副本送回收站；撤销移动挪回原处。
+   永久删除（`rm` / `Shift+Delete`）不登记，覆盖式 `cp` 也不登记（无法恢复原内容）。
+4. **从图标回列表**：本来就能——`F4` / 工具条视图按钮 / 命令行 `ls`；自检补了一条 F4 真走
+   `LvKeyDown` 从图标视图回到明细（`view ok`），帮助和文档里也写清楚。
+5. **help**：状态栏的那一长行换成 `HelpForm`（深色、可滚动 RichTextBox、按用途分组 + 快捷键 + 说明），
+   `help` / `?` 弹窗显示，`Esc` 关闭；`HelpForm.Lines` 一处维护全部文案。
+
+**验证**：
+
+- `build.ps1 -Test` 全绿：无 `FAIL` / `EXCEPTION`，Defender 干净，wt 起点断言照旧。
+- 新增自检：`hist kw ok`（多关键词 AND）、`hist form ok`（真 `WM_CHAR` 进 HistList → 追加 / Backspace / Esc 清空）、
+  `help ok`（chars=1501 lines=57，含 Ctrl+Z / F4）、`view ok`（F4 icon→details）、
+  `undo ok` ×5（重命名 / 新建 + Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z / 粘贴复制 / 粘贴移动 / 回收站还原）。
+- 构建期间用户有 xg 窗口在跑：先把旧 exe 改名（`xg.exe.old-…` / `xg.exe.prev`）腾出路径再换新，
+  没关用户的窗口；`xg.exe.prev` 里是 12/25 的产物，`xg.exe.old-20261227-0303` 是当轮撤销版的产物。
+
+**提交**：`feat(xg): keyword search in hist, undo/redo, and a scrollable help window`（本轮）
 
 ---
 

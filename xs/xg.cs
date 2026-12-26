@@ -156,6 +156,17 @@ static class Xg
         return ThisPC;
     }
 
+    // 关键词匹配（主列表直接输入 search 和 hist 查询窗共用同一套）：
+    //   不区分大小写、子串命中；空格/制表符分隔多个关键词，全部命中才算命中（顺序随意）。
+    public static bool KeywordMatch(string text, string query)
+    {
+        if (string.IsNullOrEmpty(query)) return true;
+        if (text == null) return false;
+        foreach (string kw in query.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries))
+            if (text.IndexOf(kw, StringComparison.CurrentCultureIgnoreCase) < 0) return false;
+        return true;
+    }
+
     public static IntPtr SystemImageList(uint which)
     {
         SHFILEINFO info = new SHFILEINFO();
@@ -472,7 +483,7 @@ static class History
         Ensure();
         IEnumerable<Entry> src = map.Values;
         if (!string.IsNullOrEmpty(filter))
-            src = src.Where(e => e.Path.IndexOf(filter, StringComparison.CurrentCultureIgnoreCase) >= 0);
+            src = src.Where(e => Xg.KeywordMatch(e.Path, filter));
         if (sort == "count") src = src.OrderByDescending(e => e.Count).ThenByDescending(e => e.Last);
         else if (sort == "time") src = src.OrderByDescending(e => e.Last);
         else src = src.OrderByDescending(e => Score(e));
@@ -520,7 +531,7 @@ class Frm : Form, IMessageFilter
     ToolStripMenuItem miOpen, miOpenAs, miOpenWith, miExploreHere, miExplorer, miTerm,
                       miCopyFile, miCutFile, miPasteHere, miCopyPath, miCopyName, miShortcut,
                       miRename, miDelete, miPerma, miProps;
-    ToolStripMenuItem bgRefresh, bgPaste, bgNewFolder, bgNewFile, bgSelectAll, bgTerm, bgExplorer, bgProps;
+    ToolStripMenuItem bgUndo, bgRedo, bgRefresh, bgPaste, bgNewFolder, bgNewFile, bgSelectAll, bgTerm, bgExplorer, bgProps;
 
     dynamic cur;
     string curPath = "";
@@ -556,6 +567,17 @@ class Frm : Form, IMessageFilter
     bool taSearch = true;
     bool filtering;                             // 当前列表是否是过滤后的结果
     List<Xg.Item> allItems = new List<Xg.Item>();
+
+    // ---- 撤销 / 重做（Ctrl+Z / Ctrl+Shift+Z、Ctrl+Y）
+    //   GUI 文件操作（重命名 / 新建 / 粘贴 / 移到回收站）入栈，Undo/Redo 返回 null 表示成功
+    class UndoOp
+    {
+        public string Label;
+        public Func<string> Undo;
+        public Func<string> Redo;
+    }
+    readonly List<UndoOp> undoStack = new List<UndoOp>();
+    readonly List<UndoOp> redoStack = new List<UndoOp>();
 
     public Frm(string start)
     {
@@ -1008,6 +1030,8 @@ class Frm : Form, IMessageFilter
         };
 
         // ---- 空白处右键：对"当前文件夹"本身的操作（资源管理器里空白处的菜单）
+        bgUndo = MenuItem("撤销", "Ctrl+Z", delegate { UndoLast(); });
+        bgRedo = MenuItem("重做", "Ctrl+Shift+Z", delegate { RedoLast(); });
         bgRefresh = MenuItem("刷新", "F5", delegate { Populate(); });
         bgPaste = MenuItem("粘贴", "Ctrl+V", delegate { PasteClipboard(); });
         bgNewFolder = MenuItem("新建文件夹", null, delegate { NewItem(true); });
@@ -1017,6 +1041,9 @@ class Frm : Form, IMessageFilter
         bgExplorer = MenuItem("在资源管理器中打开", null, delegate { OpenCurrentInExplorer(); });
         bgProps = MenuItem("属性", null, delegate { ShowFolderProperties(); });
 
+        bgMenu.Items.Add(bgUndo);
+        bgMenu.Items.Add(bgRedo);
+        bgMenu.Items.Add(new ToolStripSeparator());
         bgMenu.Items.Add(bgRefresh);
         bgMenu.Items.Add(new ToolStripSeparator());
         bgMenu.Items.Add(bgPaste);
@@ -1033,6 +1060,8 @@ class Frm : Form, IMessageFilter
         bgMenu.Opening += delegate
         {
             bool fs = Xg.IsFs(curPath);
+            bgUndo.Enabled = undoStack.Count > 0;
+            bgRedo.Enabled = redoStack.Count > 0;
             bgRefresh.Enabled = true;
             bgPaste.Enabled = fs && ClipboardHasFiles();
             bgNewFolder.Enabled = fs;
@@ -1066,6 +1095,16 @@ class Frm : Form, IMessageFilter
     {
         if (keyData == (Keys.Control | Keys.L)) { FocusCommand(); return true; }
         if (keyData == (Keys.Control | Keys.F)) { FocusList(); return true; }
+        // Ctrl+Z 撤销 / Ctrl+Shift+Z、Ctrl+Y 重做：命令行正在写字时让 TextBox 自己撤销文本
+        bool ctrl = (keyData & Keys.Control) == Keys.Control;
+        bool shift = (keyData & Keys.Shift) == Keys.Shift;
+        Keys key = keyData & Keys.KeyCode;
+        if (ctrl && key == Keys.Z && !(txtCmd.Focused && txtCmd.TextLength > 0))
+        {
+            if (shift) RedoLast(); else UndoLast();
+            return true;
+        }
+        if (ctrl && key == Keys.Y && !(txtCmd.Focused && txtCmd.TextLength > 0)) { RedoLast(); return true; }
         return base.ProcessCmdKey(ref msg, keyData);
     }
 
@@ -1622,6 +1661,184 @@ class Frm : Form, IMessageFilter
     }
 
     // ---------------------------------------------------------------- actions
+    // ---------------------------------------------------------------- 撤销 / 重做
+    void PushUndo(string label, Func<string> undo, Func<string> redo)
+    {
+        var op = new UndoOp();
+        op.Label = label; op.Undo = undo; op.Redo = redo;
+        undoStack.Add(op);
+        if (undoStack.Count > 100) undoStack.RemoveAt(0);
+        redoStack.Clear();
+    }
+
+    void UndoLast()
+    {
+        if (undoStack.Count == 0) { Msg("没有可撤销的操作"); return; }
+        UndoOp op = undoStack[undoStack.Count - 1];
+        string err = null;
+        try { err = op.Undo(); } catch (Exception ex) { err = ex.Message; }
+        if (!string.IsNullOrEmpty(err)) { Msg("撤销失败: " + op.Label + " —— " + err); return; }
+        undoStack.RemoveAt(undoStack.Count - 1);
+        redoStack.Add(op);
+        Populate();
+        Msg("已撤销: " + op.Label + "（Ctrl+Shift+Z 重做）");
+    }
+
+    void RedoLast()
+    {
+        if (redoStack.Count == 0) { Msg("没有可重做的操作"); return; }
+        UndoOp op = redoStack[redoStack.Count - 1];
+        string err = null;
+        try { err = op.Redo(); } catch (Exception ex) { err = ex.Message; }
+        if (!string.IsNullOrEmpty(err)) { Msg("重做失败: " + op.Label + " —— " + err); return; }
+        redoStack.RemoveAt(redoStack.Count - 1);
+        undoStack.Add(op);
+        Populate();
+        Msg("已重做: " + op.Label + "（Ctrl+Z 撤销）");
+    }
+
+    // 移到回收站（撤销/重做复制、新建时用），成功返回 true
+    static bool RecyclePath(string path)
+    {
+        try
+        {
+            if (Directory.Exists(path))
+                Microsoft.VisualBasic.FileIO.FileSystem.DeleteDirectory(path,
+                    Microsoft.VisualBasic.FileIO.UIOption.OnlyErrorDialogs,
+                    Microsoft.VisualBasic.FileIO.RecycleOption.SendToRecycleBin);
+            else if (File.Exists(path))
+                Microsoft.VisualBasic.FileIO.FileSystem.DeleteFile(path,
+                    Microsoft.VisualBasic.FileIO.UIOption.OnlyErrorDialogs,
+                    Microsoft.VisualBasic.FileIO.RecycleOption.SendToRecycleBin);
+            else return false;
+            return !Exists(path);
+        }
+        catch { return false; }
+    }
+
+    // 从回收站按"原目录 + 名字"还原（System.Recycle.DeletedFrom）。
+    // 回收站项的动词名是本地化的（中文"还原(&E)"、英文 Restore…），只能按名字匹配再 DoIt。
+    static bool RestoreFromRecycleBin(string originalPath)
+    {
+        try
+        {
+            string dir = Path.GetDirectoryName(originalPath);
+            string name = Path.GetFileName(originalPath);
+            if (string.IsNullOrEmpty(dir) || string.IsNullOrEmpty(name)) return false;
+            dynamic rb = Xg.shell.NameSpace(10);
+            if (rb == null) return false;
+            string wantDir = dir.TrimEnd('\\');
+            foreach (dynamic it in rb.Items())
+            {
+                try
+                {
+                    string nm = (string)it.Name;
+                    if (!string.Equals(nm, name, StringComparison.OrdinalIgnoreCase)) continue;
+                    string from = (string)it.ExtendedProperty("System.Recycle.DeletedFrom");
+                    if (!string.Equals((from ?? "").TrimEnd('\\'), wantDir, StringComparison.OrdinalIgnoreCase)) continue;
+                    dynamic verbs = it.Verbs();
+                    if (verbs == null) continue;
+                    foreach (dynamic v in verbs)
+                    {
+                        string vn = (string)v.Name;
+                        if (string.IsNullOrEmpty(vn)) continue;
+                        string low = vn.ToLowerInvariant();
+                        if (vn.IndexOf("还原") >= 0 || vn.IndexOf("還原") >= 0 || vn.IndexOf("恢复") >= 0 ||
+                            vn.IndexOf("復原") >= 0 || vn.IndexOf("復元") >= 0 ||
+                            vn.IndexOf("원래대로") >= 0 ||
+                            low.IndexOf("restore") >= 0 || low.IndexOf("rétablir") >= 0 ||
+                            low.IndexOf("wiederherstellen") >= 0 || low.IndexOf("восстанов") >= 0 ||
+                            low.IndexOf("restablecer") >= 0 || low.IndexOf("ripristina") >= 0 ||
+                            low.IndexOf("przywró") >= 0 || low.IndexOf("herstellen") >= 0 ||
+                            low.IndexOf("återställ") >= 0)
+                        {
+                            v.DoIt();
+                            for (int i = 0; i < 20 && !Exists(originalPath); i++)
+                                System.Threading.Thread.Sleep(50);
+                            return Exists(originalPath);
+                        }
+                    }
+                }
+                catch { }
+            }
+        }
+        catch { }
+        return false;
+    }
+
+    // 撤销 / 重做「移到回收站」：还原走回收站动词，重做再送回收站
+    void PushDeleteUndo(List<string[]> gone)
+    {
+        var list = new List<string[]>(gone);
+        PushUndo("移到回收站 " + list.Count + " 项",
+            delegate
+            {
+                foreach (var g in list)
+                {
+                    if (Exists(g[0])) continue;                 // 重试时跳过已经还原的
+                    if (!RestoreFromRecycleBin(g[0])) return "回收站里找不到或无法还原: " + g[0];
+                }
+                return (string)null;
+            },
+            delegate
+            {
+                foreach (var g in list)
+                {
+                    if (!Exists(g[0])) continue;
+                    if (!RecyclePath(g[0])) return "移入回收站失败: " + g[0];
+                }
+                return (string)null;
+            });
+    }
+
+    // 撤销 / 重做粘贴：复制 → 把新副本送回收站 / 再复制一份；移动 → 挪回去 / 再挪过来
+    void PushPasteUndo(string dir, List<string[]> pairs, bool move)
+    {
+        if (pairs == null || pairs.Count == 0) return;
+        var list = new List<string[]>(pairs);
+        PushUndo((move ? "移动 " : "复制 ") + list.Count + " 项 → " + dir,
+            delegate
+            {
+                foreach (var p in list)
+                {
+                    string src = p[0], dst = p[1];
+                    try
+                    {
+                        if (move)
+                        {
+                            if (!Exists(dst)) { if (Exists(src)) continue; return "找不到 " + dst; }
+                            if (Exists(src)) return "原位置已存在同名项: " + src;
+                            MovePath(dst, src, Directory.Exists(dst));
+                        }
+                        else
+                        {
+                            if (!Exists(dst)) continue;
+                            if (!RecyclePath(dst)) return "移入回收站失败: " + dst;
+                        }
+                    }
+                    catch (Exception ex) { return ex.Message; }
+                }
+                return (string)null;
+            },
+            delegate
+            {
+                foreach (var p in list)
+                {
+                    string src = p[0], dst = p[1];
+                    try
+                    {
+                        if (Exists(dst)) return "目标已存在: " + dst;
+                        if (!Exists(src)) return "找不到源: " + src;
+                        if (move) MovePath(src, dst, Directory.Exists(src));
+                        else if (Directory.Exists(src)) CopyDir(src, dst);
+                        else File.Copy(src, dst, false);
+                    }
+                    catch (Exception ex) { return ex.Message; }
+                }
+                return (string)null;
+            });
+    }
+
     void DeleteSelected(bool permanent)
     {
         var sel = Selected();
@@ -1638,8 +1855,15 @@ class Frm : Form, IMessageFilter
                 permanent ? MessageBoxDefaultButton.Button2 : MessageBoxDefaultButton.Button1)
             != DialogResult.Yes) return;
 
+        DeleteItems(sel, permanent);
+    }
+
+    // 确认之后真干活的部分（自检直接调它，不用弹确认框）
+    void DeleteItems(List<Xg.Item> sel, bool permanent)
+    {
         int ok = 0, fail = 0;
         var errs = new List<string>();
+        var gone = new List<string[]>();
         foreach (var it in sel)
         {
             try
@@ -1664,6 +1888,7 @@ class Frm : Form, IMessageFilter
                             Microsoft.VisualBasic.FileIO.FileSystem.DeleteFile(it.Path,
                                 Microsoft.VisualBasic.FileIO.UIOption.OnlyErrorDialogs,
                                 Microsoft.VisualBasic.FileIO.RecycleOption.SendToRecycleBin);
+                        if (!Exists(it.Path)) gone.Add(new string[] { it.Path, it.IsFolder ? "1" : "0" });
                     }
                 }
                 else { it.Com.InvokeVerb("delete"); }
@@ -1675,8 +1900,10 @@ class Frm : Form, IMessageFilter
                 if (errs.Count < 4) errs.Add(it.Name + " —— " + ex.Message);
             }
         }
+        if (!permanent && gone.Count > 0) PushDeleteUndo(gone);
         Populate();
-        Msg((permanent ? "已永久删除: " : "已移到回收站: ") + ok + (fail > 0 ? "，失败 " + fail : ""));
+        Msg((permanent ? "已永久删除: " : "已移到回收站: ") + ok + (fail > 0 ? "，失败 " + fail : "") +
+            (!permanent && gone.Count > 0 ? "（Ctrl+Z 撤销）" : ""));
 
         // 失败要说清楚原因，不要静默
         if (fail > 0)
@@ -2006,7 +2233,7 @@ class Frm : Form, IMessageFilter
             foreach (var it in allItems)
             {
                 if (it == null || it.Name == null) continue;
-                if (p.Length == 0 || it.Name.IndexOf(p, StringComparison.CurrentCultureIgnoreCase) >= 0)
+                if (p.Length == 0 || Xg.KeywordMatch(it.Name, p))
                     hits.Add(it);
             }
             ApplySort(hits);
@@ -2172,15 +2399,47 @@ class Frm : Form, IMessageFilter
 
         string nn = Microsoft.VisualBasic.Interaction.InputBox("新名称：", "重命名", it.Name);
         if (string.IsNullOrEmpty(nn) || nn == it.Name) return;
+        RenameTo(it, nn);
+    }
+
+    // 改名并登记撤销（ctrl+z 改回去 / ctrl+shift+z 再改过来）；自检直接调它
+    bool RenameTo(Xg.Item it, string nn)
+    {
+        if (it == null || string.IsNullOrEmpty(nn) || nn == it.Name) return false;
         try
         {
-            string dir = Path.GetDirectoryName(it.Path);
-            string dst = Path.Combine(dir, nn);
-            if (it.IsFolder) Directory.Move(it.Path, dst); else File.Move(it.Path, dst);
+            string src = it.Path;
+            string dst = Path.Combine(Path.GetDirectoryName(src), nn);
+            bool isDir = it.IsFolder;
+            if (isDir) Directory.Move(src, dst); else File.Move(src, dst);
+            PushUndo("重命名 " + it.Name + " → " + nn,
+                delegate
+                {
+                    try
+                    {
+                        if (!Exists(dst)) return "找不到 " + dst;
+                        if (Exists(src)) return "原名已存在: " + src;
+                        if (isDir) Directory.Move(dst, src); else File.Move(dst, src);
+                        return (string)null;
+                    }
+                    catch (Exception ex) { return ex.Message; }
+                },
+                delegate
+                {
+                    try
+                    {
+                        if (!Exists(src)) return "找不到 " + src;
+                        if (Exists(dst)) return "目标已存在: " + dst;
+                        if (isDir) Directory.Move(src, dst); else File.Move(src, dst);
+                        return (string)null;
+                    }
+                    catch (Exception ex) { return ex.Message; }
+                });
             Populate();
-            Msg("已重命名为 " + nn);
+            Msg("已重命名为 " + nn + "（Ctrl+Z 撤销）");
+            return true;
         }
-        catch (Exception ex) { Msg(ex.Message); }
+        catch (Exception ex) { Msg(ex.Message); return false; }
     }
 
     void CopyPaths()
@@ -2279,14 +2538,17 @@ class Frm : Form, IMessageFilter
 
         var created = new List<string>();
         var errs = new List<string>();
-        int ok = PastePaths(dir, files, cut, created, errs);
+        var pairs = new List<string[]>();
+        int ok = PastePaths(dir, files, cut, created, errs, pairs);
         if (cut && ok > 0) { try { Clipboard.Clear(); } catch { } }
+        if (ok > 0) PushPasteUndo(dir, pairs, cut);
 
         bool inPlace = false;
         try { inPlace = Xg.IsFs(curPath) && string.Equals(NormDir(curPath), NormDir(dir), StringComparison.OrdinalIgnoreCase); } catch { }
         Populate();
         if (inPlace) SelectPaths(created);
-        Msg((cut ? "已移动 " : "已复制 ") + ok + " 项 → " + dir + (errs.Count > 0 ? "，失败 " + errs.Count : ""));
+        Msg((cut ? "已移动 " : "已复制 ") + ok + " 项 → " + dir + (errs.Count > 0 ? "，失败 " + errs.Count : "") +
+            (ok > 0 ? "（Ctrl+Z 撤销）" : ""));
         if (errs.Count > 0)
             MessageBox.Show("有 " + errs.Count + " 项没能粘贴：\n\n" + string.Join("\n", errs.Take(6).ToArray()) +
                             (errs.Count > 6 ? "\n…" : ""), "粘贴失败", MessageBoxButtons.OK, MessageBoxIcon.Error);
@@ -2302,6 +2564,12 @@ class Frm : Form, IMessageFilter
 
     // 真正干活的静态核心：selftest 直接调它，不碰剪贴板
     int PastePaths(string dir, List<string> srcs, bool move, List<string> created, List<string> errs)
+    {
+        return PastePaths(dir, srcs, move, created, errs, null);
+    }
+
+    // pairs（可空）：成功项的 { 源, 目标 }，给撤销/重做用
+    int PastePaths(string dir, List<string> srcs, bool move, List<string> created, List<string> errs, List<string[]> pairs)
     {
         string fullDir = NormDir(dir);
         string dirPrefix = fullDir.EndsWith("\\") ? fullDir : fullDir + "\\";
@@ -2338,6 +2606,7 @@ class Frm : Form, IMessageFilter
                 else File.Copy(src, dst, false);
 
                 created.Add(dst);
+                if (pairs != null) pairs.Add(new string[] { fullSrc, dst });
                 ok++;
             }
             catch (Exception ex) { errs.Add((name ?? src ?? "?") + " —— " + ex.Message); }
@@ -2394,9 +2663,26 @@ class Frm : Form, IMessageFilter
             string name = UniqueNewName(curPath, folder ? "新建文件夹" : "新建文本文档", folder ? "" : ".txt");
             string full = Path.Combine(curPath, name);
             if (folder) Directory.CreateDirectory(full); else File.WriteAllText(full, "");
+            bool isDir = folder;
+            PushUndo((folder ? "新建文件夹 " : "新建文本文档 ") + name,
+                delegate
+                {
+                    if (!Exists(full)) return "项目已不存在";
+                    return RecyclePath(full) ? null : "移入回收站失败";
+                },
+                delegate
+                {
+                    try
+                    {
+                        if (Exists(full)) return "同名项已存在: " + full;
+                        if (isDir) Directory.CreateDirectory(full); else File.WriteAllText(full, "");
+                        return (string)null;
+                    }
+                    catch (Exception ex) { return ex.Message; }
+                });
             Populate();
             SelectPaths(new List<string> { full });
-            Msg((folder ? "新建文件夹: " : "新建文本文档: ") + name + "（F2 重命名）");
+            Msg((folder ? "新建文件夹: " : "新建文本文档: ") + name + "（F2 重命名 · Ctrl+Z 撤销）");
         }
         catch (Exception ex) { Msg("新建失败: " + ex.Message); }
     }
@@ -2891,12 +3177,18 @@ class Frm : Form, IMessageFilter
             case "roots": Roots(); break;
             case "hist": case "history": HistCmd(flags, args); break;
             case "clear": case "cls": hist.Clear(); hIdx = 0; lblStatus.Text = ""; break;
-            case "help": case "?":
-                Msg("ls [-l|-t|-S|-r] [目录] · cd [-|~|目录] · pwd · mkdir [-p] · rm [-r] [-f] · rmdir · mv · cp [-r] · cat · touch · trash · hist [-t|-c|-x] [关键字] · ta [search|select] · sel · sort · icon · big · open · wt [目录|文件] [命令…] · ex [-s] [目录|文件] · info · roots · clear · exit");
-                break;
+            case "help": case "?": ShowHelp(); break;
             case "exit": case "q": Close(); break;
             default: Msg("未知命令: " + v + "（help 看列表）"); break;
         }
+    }
+
+    // help：状态栏一行装不下——弹一个可滚动的深色帮助窗，内容按用途分组写清楚
+    void ShowHelp()
+    {
+        using (var dlg = new HelpForm())
+            dlg.ShowDialog(this);
+        txtCmd.Focus();
     }
 
     // ---------------------------------------------------------------- Linux 风格命令
@@ -2957,7 +3249,7 @@ class Frm : Form, IMessageFilter
 
         if (args.Count > 0)
         {
-            string q = args[0];
+            string q = string.Join(" ", args.ToArray());
             var hit = History.Snapshot(q, sort);
             if (hit.Count == 0) { Msg("历史里没有匹配: " + q); return; }
             LoadFolder(hit[0].Path);
@@ -3013,6 +3305,22 @@ class Frm : Form, IMessageFilter
         try
         {
             Directory.CreateDirectory(full);
+            PushUndo("mkdir " + full,
+                delegate
+                {
+                    if (!Exists(full)) return "目录已不存在";
+                    return RecyclePath(full) ? null : "移入回收站失败";
+                },
+                delegate
+                {
+                    try
+                    {
+                        if (Exists(full)) return "已存在: " + full;
+                        Directory.CreateDirectory(full);
+                        return (string)null;
+                    }
+                    catch (Exception ex) { return ex.Message; }
+                });
             Populate();
             lv.SelectedItems.Clear();          // 只留新建的这一项，否则 Delete 会把旧选中项一起带走
             foreach (ListViewItem row in lv.Items)
@@ -3021,7 +3329,7 @@ class Frm : Form, IMessageFilter
                 if (it != null && it.Path != null && string.Equals(it.Path, full, StringComparison.CurrentCultureIgnoreCase))
                 { row.Selected = true; row.Focused = true; lv.EnsureVisible(row.Index); }
             }
-            Msg("mkdir: 已创建 " + full + "（已选中，Delete 可删）");
+            Msg("mkdir: 已创建 " + full + "（已选中，Delete 可删 · Ctrl+Z 撤销）");
         }
         catch (Exception ex) { Msg("mkdir: " + ex.Message); }
     }
@@ -3107,8 +3415,32 @@ class Frm : Form, IMessageFilter
         {
             if (Directory.Exists(dp)) dp = Path.Combine(dp, Path.GetFileName(sp));   // 移进目录
             if (isDir) Directory.Move(sp, dp); else File.Move(sp, dp);
+            string mvSrc = sp, mvDst = dp;
+            PushUndo("mv " + Path.GetFileName(sp) + " → " + dp,
+                delegate
+                {
+                    try
+                    {
+                        if (!Exists(mvDst)) return "找不到 " + mvDst;
+                        if (Exists(mvSrc)) return "原位置已存在: " + mvSrc;
+                        MovePath(mvDst, mvSrc, Directory.Exists(mvDst));
+                        return (string)null;
+                    }
+                    catch (Exception ex) { return ex.Message; }
+                },
+                delegate
+                {
+                    try
+                    {
+                        if (!Exists(mvSrc)) return "找不到 " + mvSrc;
+                        if (Exists(mvDst)) return "目标已存在: " + mvDst;
+                        MovePath(mvSrc, mvDst, Directory.Exists(mvSrc));
+                        return (string)null;
+                    }
+                    catch (Exception ex) { return ex.Message; }
+                });
             Populate();
-            Msg("mv: " + Path.GetFileName(sp) + " → " + dp);
+            Msg("mv: " + Path.GetFileName(sp) + " → " + dp + "（Ctrl+Z 撤销）");
         }
         catch (Exception ex) { Msg("mv: " + ex.Message); }
     }
@@ -3135,9 +3467,15 @@ class Frm : Form, IMessageFilter
         try
         {
             if (Directory.Exists(dp)) dp = Path.Combine(dp, Path.GetFileName(sp));
+            bool dstExisted = Exists(dp);            // 覆盖已有目标时撤销没法恢复原内容，不登记
             if (isDir) CopyDir(sp, dp); else File.Copy(sp, dp, true);
+            if (!dstExisted)
+            {
+                var cpPairs = new List<string[]> { new string[] { sp, dp } };
+                PushPasteUndo(Path.GetDirectoryName(dp), cpPairs, false);
+            }
             Populate();
-            Msg("cp: " + Path.GetFileName(sp) + " → " + dp);
+            Msg("cp: " + Path.GetFileName(sp) + " → " + dp + (dstExisted ? "" : "（Ctrl+Z 撤销）"));
         }
         catch (Exception ex) { Msg("cp: " + ex.Message); }
     }
@@ -3169,8 +3507,29 @@ class Frm : Form, IMessageFilter
         string p = FsPath(name);
         try
         {
-            if (File.Exists(p)) File.SetLastWriteTime(p, DateTime.Now);
-            else File.WriteAllText(p, "");
+            bool existed = File.Exists(p);
+            if (existed) File.SetLastWriteTime(p, DateTime.Now);
+            else
+            {
+                File.WriteAllText(p, "");
+                string tp = p;
+                PushUndo("touch " + tp,
+                    delegate
+                    {
+                        if (!File.Exists(tp)) return "文件已不存在";
+                        return RecyclePath(tp) ? null : "移入回收站失败";
+                    },
+                    delegate
+                    {
+                        try
+                        {
+                            if (File.Exists(tp)) return "文件已存在: " + tp;
+                            File.WriteAllText(tp, "");
+                            return (string)null;
+                        }
+                        catch (Exception ex) { return ex.Message; }
+                    });
+            }
             Populate();
             for (int i = 0; i < lv.Items.Count; i++)
             {
@@ -3178,7 +3537,7 @@ class Frm : Form, IMessageFilter
                 if (it != null && it.Path != null && string.Equals(it.Path, p, StringComparison.CurrentCultureIgnoreCase))
                 { SelectOnly(i); break; }
             }
-            Msg("touch: " + p);
+            Msg("touch: " + p + (existed ? "" : "（Ctrl+Z 撤销）"));
         }
         catch (Exception ex) { Msg("touch: " + ex.Message); }
     }
@@ -3620,6 +3979,10 @@ class Frm : Form, IMessageFilter
 
         Run("ic");
         sb.AppendLine("ic again: view=" + lv.View + " btn=" + btnView.Text + " rows=" + lv.Items.Count);
+        // 从图标视图变回列表：F4（LvKeyDown 真路径）→ 明细视图
+        LvKeyDown(lv, new KeyEventArgs(Keys.F4));
+        sb.AppendLine((details && lv.View == View.Details ? "view ok:  " : "FAIL view: ") +
+                      "F4 icon->list -> view=" + lv.View + " details=" + details + " btn=" + btnView.Text);
 
         // 图标尺寸档位（看大图 / 相片）
         Run("icon 256");
@@ -3714,12 +4077,171 @@ class Frm : Form, IMessageFilter
                 Run("hist __xg_hist_probe");
                 sb.AppendLine("hist: entries=" + History.Count +
                               " jumped=" + curPath.EndsWith("__xg_hist_probe", StringComparison.OrdinalIgnoreCase));
+
+                // 关键词匹配：hist 查询窗与主列表 search 共用 Xg.KeywordMatch（空格分隔多关键词 AND）
+                var kwHit = History.Snapshot("__xg_hist_probe probe", "score");
+                var kwMiss = History.Snapshot("__xg_hist_probe 没有这个词", "score");
+                bool kwOk = kwHit.Any(x => x.Path.EndsWith("__xg_hist_probe", StringComparison.OrdinalIgnoreCase)) &&
+                            kwMiss.Count == 0;
+                sb.AppendLine((kwOk ? "hist kw ok:  " : "FAIL hist kw: ") +
+                              "keywords AND -> hit=" + kwHit.Count + " miss=" + kwMiss.Count);
+
+                // 查询窗里直接敲关键词（WM_CHAR 真进 HistList.WndProc），Backspace 删字符，Esc 清空
+                try
+                {
+                    using (var hf = new HistForm("score"))
+                    {
+                        foreach (char ch in "hist probe")
+                            Xg.SendMessage(hf.ListHandle, 0x0102, (IntPtr)(int)ch, IntPtr.Zero);
+                        bool typedOk = hf.KeywordText == "hist probe" &&
+                                       hf.Rows.Any(x => x.Path.EndsWith("__xg_hist_probe", StringComparison.OrdinalIgnoreCase));
+                        Xg.SendMessage(hf.ListHandle, 0x0102, (IntPtr)8, IntPtr.Zero);   // VK_BACK → WM_CHAR '\b'
+                        bool backOk = hf.KeywordText == "hist prob" && hf.Rows.Any(
+                            x => x.Path.EndsWith("__xg_hist_probe", StringComparison.OrdinalIgnoreCase));
+                        bool clearOk = hf.ClearKeyword() && hf.KeywordText.Length == 0 && !hf.ClearKeyword();
+                        sb.AppendLine((typedOk && backOk && clearOk ? "hist form ok:  " : "FAIL hist form: ") +
+                                      "WM_CHAR typed=" + typedOk + " backspace=" + backOk + " escClear=" + clearOk);
+                    }
+                }
+                catch (Exception ex2) { sb.AppendLine("hist form EXCEPTION " + ex2.Message); }
             }
             catch (Exception ex) { sb.AppendLine("hist EXCEPTION " + ex.Message); }
             finally
             {
                 Run("cd ..");
                 try { if (Directory.Exists(hp)) Directory.Delete(hp, true); } catch { }
+            }
+        }
+
+        // help：弹窗可滚动、内容完整分组（不再挤在状态栏一行里）
+        try
+        {
+            using (var help = new HelpForm())
+            {
+                string ht = help.HelpText;
+                bool ok = ht.Length > 1000 && ht.IndexOf("Ctrl+Z") >= 0 && ht.IndexOf("F4") >= 0 &&
+                          ht.IndexOf("hist") >= 0 && ht.IndexOf("撤销") >= 0;
+                sb.AppendLine((ok ? "help ok:  " : "FAIL help: ") +
+                              "chars=" + ht.Length + " lines=" + ht.Split('\n').Length +
+                              " hasCtrlZ=" + (ht.IndexOf("Ctrl+Z") >= 0) + " hasF4=" + (ht.IndexOf("F4") >= 0));
+            }
+        }
+        catch (Exception exHelp) { sb.AppendLine("help EXCEPTION " + exHelp.Message); }
+
+        // 撤销 / 重做：重命名、新建、粘贴、移到回收站；Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y 走 ProcessCmdKey
+        if (!rootsView)
+        {
+            string undoBack = curPath;
+            string undoDir = Path.Combine(curPath, "__xg_undo");
+            try
+            {
+                Directory.CreateDirectory(undoDir);
+                txtCmd.Clear();
+                LoadFolder(undoDir);
+
+                // 重命名 → 撤销 → 重做 → 撤销
+                string a = Path.Combine(undoDir, "a.txt");
+                File.WriteAllText(a, "x\r\n");
+                Populate();
+                var ita = items.FirstOrDefault(x => string.Equals(x.Name, "a.txt", StringComparison.OrdinalIgnoreCase));
+                bool renOk = ita != null && RenameTo(ita, "b.txt") && File.Exists(Path.Combine(undoDir, "b.txt"));
+                UndoLast();
+                bool renUndo = File.Exists(a) && !File.Exists(Path.Combine(undoDir, "b.txt"));
+                RedoLast();
+                bool renRedo = !File.Exists(a) && File.Exists(Path.Combine(undoDir, "b.txt"));
+                UndoLast();
+                sb.AppendLine((renOk && renUndo && renRedo ? "undo ok:  " : "FAIL undo: ") +
+                              "rename -> rename=" + renOk + " undo=" + renUndo + " redo=" + renRedo);
+
+                // 新建文件夹：Ctrl+Z 撤销 → Ctrl+Y 重做 → Ctrl+Z → Ctrl+Shift+Z 重做 → Ctrl+Z 收尾
+                NewItem(true);
+                var made = SelectedOne();
+                string madePath = made != null ? made.Path : null;
+                bool newMade = madePath != null && Directory.Exists(madePath);
+                Message mk = new Message();
+                bool hUndo = ProcessCmdKey(ref mk, Keys.Control | Keys.Z);
+                bool newUndo = madePath != null && !Directory.Exists(madePath);
+                Message yk = new Message();
+                bool hRedoY = ProcessCmdKey(ref yk, Keys.Control | Keys.Y);
+                bool newRedoY = madePath != null && Directory.Exists(madePath);
+                Message mk2 = new Message();
+                ProcessCmdKey(ref mk2, Keys.Control | Keys.Z);
+                Message sk = new Message();
+                bool hRedoS = ProcessCmdKey(ref sk, Keys.Control | Keys.Shift | Keys.Z);
+                bool newRedoS = madePath != null && Directory.Exists(madePath);
+                Message mk3 = new Message();
+                ProcessCmdKey(ref mk3, Keys.Control | Keys.Z);
+                bool newGone = madePath != null && !Directory.Exists(madePath);
+                sb.AppendLine((newMade && hUndo && newUndo && hRedoY && newRedoY && hRedoS && newRedoS && newGone
+                                  ? "undo ok:  " : "FAIL undo: ") +
+                              "new folder shortcuts -> made=" + newMade + " undo=" + newUndo +
+                              " ctrl+Y=" + newRedoY + " ctrl+shift+Z=" + newRedoS + " gone=" + newGone);
+
+                // 粘贴复制（原地复制出"副本"）→ 撤销（副本进回收站）→ 重做 → 撤销
+                string srcDir = Path.Combine(undoDir, "src");
+                Directory.CreateDirectory(srcDir);
+                string srcFile = Path.Combine(srcDir, "keep.txt");
+                File.WriteAllText(srcFile, "k\r\n");
+                var cpCreated = new List<string>();
+                var cpErrs = new List<string>();
+                var cpPairs = new List<string[]>();
+                int cpOk = PastePaths(srcDir, new List<string> { srcFile }, false, cpCreated, cpErrs, cpPairs);
+                PushPasteUndo(srcDir, cpPairs, false);
+                bool copyMade = cpOk == 1 && cpPairs.Count == 1 && File.Exists(cpPairs[0][1]);
+                UndoLast();
+                bool copyUndo = cpPairs.Count == 1 && !File.Exists(cpPairs[0][1]) && File.Exists(srcFile);
+                RedoLast();
+                bool copyRedo = cpPairs.Count == 1 && File.Exists(cpPairs[0][1]);
+                UndoLast();
+                sb.AppendLine((copyMade && copyUndo && copyRedo ? "undo ok:  " : "FAIL undo: ") +
+                              "paste copy -> copy=" + copyMade + " undo=" + copyUndo + " redo=" + copyRedo);
+
+                // 粘贴移动 → 撤销（挪回去）→ 重做 → 撤销（收回源处）
+                string mvSrc = Path.Combine(undoDir, "mv.txt");
+                string mvDir = Path.Combine(undoDir, "dst");
+                File.WriteAllText(mvSrc, "m\r\n");
+                Directory.CreateDirectory(mvDir);
+                var mvCreated = new List<string>();
+                var mvErrs = new List<string>();
+                var mvPairs = new List<string[]>();
+                int mvOk = PastePaths(mvDir, new List<string> { mvSrc }, true, mvCreated, mvErrs, mvPairs);
+                PushPasteUndo(mvDir, mvPairs, true);
+                bool mvMade = mvOk == 1 && mvPairs.Count == 1 && File.Exists(mvPairs[0][1]);
+                UndoLast();
+                bool mvUndo = mvPairs.Count == 1 && File.Exists(mvSrc) && !File.Exists(mvPairs[0][1]);
+                RedoLast();
+                bool mvRedo = mvPairs.Count == 1 && !File.Exists(mvSrc) && File.Exists(mvPairs[0][1]);
+                UndoLast();
+                sb.AppendLine((mvMade && mvUndo && mvRedo ? "undo ok:  " : "FAIL undo: ") +
+                              "paste move -> move=" + mvMade + " undo=" + mvUndo + " redo=" + mvRedo);
+
+                // 移到回收站 → 撤销（从回收站还原）→ 重做（再进回收站）→ 撤销（还原收尾）
+                string victimDir = Path.Combine(undoDir, "victim");
+                Directory.CreateDirectory(victimDir);
+                string victim = Path.Combine(victimDir, "gone.txt");
+                File.WriteAllText(victim, "v\r\n");
+                LoadFolder(victimDir);
+                var vit = items.FirstOrDefault(x => string.Equals(x.Name, "gone.txt", StringComparison.OrdinalIgnoreCase));
+                var vsel = new List<Xg.Item>();
+                if (vit != null) vsel.Add(vit);
+                if (vit != null) DeleteItems(vsel, false);
+                bool delMade = vit != null && !File.Exists(victim);
+                UndoLast();
+                bool delUndo = File.Exists(victim);
+                RedoLast();
+                bool delRedo = !File.Exists(victim);
+                UndoLast();
+                sb.AppendLine((delMade && delUndo && delRedo ? "undo ok:  " : "FAIL undo: ") +
+                              "trash -> deleted=" + delMade + " undo(restore)=" + delUndo + " redo=" + delRedo);
+            }
+            catch (Exception ex3) { sb.AppendLine("undo EXCEPTION " + ex3.Message); }
+            finally
+            {
+                undoStack.Clear();
+                redoStack.Clear();
+                try { LoadFolder(undoBack); } catch { }
+                try { if (Directory.Exists(undoDir)) Directory.Delete(undoDir, true); } catch { }
+                try { Populate(); } catch { }
             }
         }
 
@@ -4040,7 +4562,7 @@ class Viewer : Form
 class HistForm : Form
 {
     readonly TextBox filter = new TextBox();
-    readonly ListBox list = new ListBox();
+    readonly HistList list = new HistList();
     readonly Label hint = new Label();
     readonly string sort;
     readonly float sc = 1f;
@@ -4100,10 +4622,19 @@ class HistForm : Form
         list.DrawItem += ListDraw;
         list.DoubleClick += delegate { Choose(); };
         list.KeyDown += ListKey;
+        list.TypeChar = HistTypeChar;               // 列表里直接打字 = 往关键词里加字符
         filter.TextChanged += delegate { Reload(); };
         filter.KeyDown += FilterKey;
         Shown += delegate { Reload(); filter.Focus(); };
-        KeyDown += delegate(object s2, KeyEventArgs e) { if (e.KeyCode == Keys.Escape) Close(); };
+        KeyDown += delegate(object s2, KeyEventArgs e)
+        {
+            if (e.KeyCode == Keys.Escape)
+            {
+                e.Handled = true;
+                e.SuppressKeyPress = true;
+                if (!ClearKeyword()) Close();       // 有查询先清空恢复完整列表，空了才关窗
+            }
+        };
     }
 
     string SortName()
@@ -4120,9 +4651,42 @@ class HistForm : Form
         foreach (var e in rows) list.Items.Add(e.Path);
         list.EndUpdate();
         if (list.Items.Count > 0) list.SelectedIndex = 0;
-        hint.Text = "  " + rows.Count + " 条" + (q.Length > 0 ? "（过滤：" + q + "）" : "") +
-                    "   ·   ↑↓ 选择 · Enter 跳转 · Esc 关闭   ·   " + SortName() +
+        hint.Text = "  " + rows.Count + " 条" + (q.Length > 0 ? "（关键词：" + q + "）" : "") +
+                    "   ·   直接输入关键词过滤（空格分隔多个）· Backspace 删字 · ↑↓ 选择 · Enter 跳转 · Esc 清空/关闭 · " +
+                    SortName() +
                     "   ·   " + History.FilePath;
+    }
+
+    // 关键词输入：和主窗口 type-ahead 同一条路——焦点在列表上直接打字也算，
+    // 字符追加到查询框（TextChanged → Reload），Backspace 删一个字符。
+    // 原生 ListBox 自己的前缀查找在 HistList.WndProc 里被截住，不会再各选各的。
+    bool HistTypeChar(char c)
+    {
+        if (c == '\b')
+        {
+            if (filter.TextLength == 0) return true;   // 没字可删也吃掉
+            filter.Text = filter.Text.Substring(0, filter.TextLength - 1);
+            filter.SelectionStart = filter.TextLength;
+            return true;
+        }
+        if (char.IsControl(c)) return false;
+        filter.Text = filter.Text + c;
+        filter.SelectionStart = filter.TextLength;
+        return true;
+    }
+
+    // 自检用：和 HistList.WndProc 收到 WM_CHAR 后走的是同一个函数
+    public void TypeKeyword(char c) { HistTypeChar(c); }
+    public IntPtr ListHandle { get { return list.Handle; } }
+    public string KeywordText { get { return filter.Text; } }
+    public List<History.Entry> Rows { get { return rows; } }
+
+    // Esc：有查询先清空（列表恢复完整），返回 false 表示已经空了、该关窗
+    public bool ClearKeyword()
+    {
+        if (filter.TextLength == 0) return false;
+        filter.Text = "";
+        return true;
     }
 
     void ListDraw(object sender, DrawItemEventArgs e)
@@ -4158,7 +4722,13 @@ class HistForm : Form
     void ListKey(object sender, KeyEventArgs e)
     {
         if (e.KeyCode == Keys.Enter) { Choose(); e.Handled = true; }
-        else if (e.KeyCode == Keys.Escape) { Close(); e.Handled = true; }
+        else if (e.KeyCode == Keys.Up && list.SelectedIndex <= 0)
+        {
+            filter.Focus();
+            filter.SelectionStart = filter.TextLength;
+            e.Handled = true;
+        }
+        else if (e.KeyCode == Keys.F && e.Control) { filter.Focus(); filter.SelectAll(); e.Handled = true; }
     }
 
     void Choose()
@@ -4170,6 +4740,151 @@ class HistForm : Form
         Chosen = rows[i].Path;
         DialogResult = DialogResult.OK;
         Close();
+    }
+}
+
+// help 帮助窗：可滚动的深色富文本框，按用途分组；状态栏一行装不下，所以不再挤在那儿
+class HelpForm : Form
+{
+    // 行首标记：# 标题、## 大节、### 小节；其余为正文
+    static readonly string[] Lines = new string[]
+    {
+        "xg 帮助",
+        "",
+        "xg 把 Windows 命名空间（此电脑 / 盘符 / 文件夹 / 回收站）当命令行来浏览。",
+        "打开后焦点在列表：直接打字就是搜索/选择；要敲命令先按 Ctrl+L。",
+        "",
+        "## 命令",
+        "### 导航",
+        "  cd [目录] — 进入目录；cd - 回上一处，cd ~ 用户目录，cd .. 上一级",
+        "  pwd — 显示当前完整路径",
+        "  up / back — 上一级 / 后退",
+        "  hist [关键词…] — 历史文件夹查询窗；给关键词直接跳转，-t 按最近、-c 按次数、-x 清空",
+        "### 查看",
+        "  ls [-l] [目录] — 明细列表；-t 按时间、-S 按大小、-r 反向",
+        "  ic / icons — 图标视图（真缩略图）",
+        "  icon 48|96|144|256 — 图标大小；big 依次切换",
+        "  sort name|date|type|size [asc|desc] — 排序",
+        "  cat 文件 — 右侧预览正文（前 120 行）",
+        "  info [路径] — 显示位置信息",
+        "  roots — 命名空间根：此电脑 / 回收站 / 控制面板 / 网络…",
+        "### 文件",
+        "  mkdir [-p] 目录 — 新建目录（多级要 -p）",
+        "  touch 文件 — 新建空文件 / 刷新修改时间",
+        "  mv 源 目标 — 移动或改名",
+        "  cp [-r] 源 目标 — 复制（目录要 -r）",
+        "  rm [-r] [-f] 目标… — 永久删除（不进回收站）",
+        "  rmdir 目录 — 删除空目录",
+        "  trash 目标… — 移到回收站（同 Delete 键）",
+        "  open [名字] — 用默认程序打开",
+        "  sel 名字或 *.md — 按名字 / 通配符（* ?）选中",
+        "### 打开位置",
+        "  wt [目录|文件] [命令…] — 在 Windows Terminal 打开，后面可接要跑的命令",
+        "  ex [-s] [目录|文件] — 在资源管理器中打开；-s 直接选中文件",
+        "### 其他",
+        "  ta [search|select] — 直接输入模式：search 过滤列表（默认），select 只选中",
+        "  clear — 清空命令历史",
+        "  help / ? — 打开这份帮助",
+        "  exit / q — 退出",
+        "",
+        "## 快捷键",
+        "  F4 — 明细 ↔ 图标视图切换",
+        "  Enter — 打开选中项 / 进入目录",
+        "  Backspace — 搜索时删一个字符；否则后退",
+        "  Alt+← / Alt+→ / Alt+↑ — 后退 / 前进 / 上一级",
+        "  Delete — 移到回收站；Shift+Delete — 永久删除",
+        "  F2 / F4 / F5 — 重命名 / 切视图 / 刷新",
+        "  Ctrl+L — 回到命令行；Ctrl+F — 回到列表继续输入搜索",
+        "  Ctrl+Z — 撤销；Ctrl+Shift+Z / Ctrl+Y — 重做",
+        "  Ctrl+C / Ctrl+X / Ctrl+V — 复制 / 剪切 / 粘贴文件（shell 剪贴板）",
+        "  Ctrl+Shift+C — 复制选中项路径；Ctrl+A — 全选",
+        "  Alt+Enter — 属性；Ctrl+滚轮 — 图标视图缩放",
+        "  Tab — 命令行补全；↑↓ 翻命令历史；Esc — 取消输入选择 / 恢复列表",
+        "",
+        "## 说明",
+        "  · 列表里直接打字：默认 search 按名字包含关键词过滤；ta select 改成前缀选中。",
+        "  · 目录永远排在文件前面；点列头排序。",
+        "  · 撤销覆盖自己做的重命名、新建、粘贴、移到回收站；永久删除（Shift+Delete / rm）不能撤销。",
+    };
+
+    readonly RichTextBox box = new RichTextBox();
+
+    public string HelpText { get { return box.Text; } }   // 自检用
+
+    public HelpForm()
+    {
+        float s = 1f;
+        try { s = CreateGraphics().DpiX / 96f; } catch { }
+        if (s < 1f) s = 1f;
+
+        Text = "xg 帮助";
+        Size = new Size((int)(820 * s), (int)(680 * s));
+        MinimumSize = new Size((int)(560 * s), (int)(380 * s));
+        StartPosition = FormStartPosition.CenterParent;
+        BackColor = Color.FromArgb(26, 26, 26);
+        ShowInTaskbar = false;
+        KeyPreview = true;
+        Font = new Font("Microsoft YaHei UI", 9.5f * s);
+
+        box.Dock = DockStyle.Fill;
+        box.BorderStyle = BorderStyle.None;
+        box.BackColor = Color.FromArgb(26, 26, 26);
+        box.ForeColor = Color.FromArgb(225, 225, 225);
+        box.WordWrap = true;
+        box.ScrollBars = RichTextBoxScrollBars.Vertical;
+        box.DetectUrls = false;
+        box.Font = Font;
+        Controls.Add(box);
+
+        Fill(s);
+        box.ReadOnly = true;
+        box.SelectionStart = 0;
+
+        KeyDown += delegate(object sender, KeyEventArgs e)
+        {
+            if (e.KeyCode == Keys.Escape) { e.Handled = true; Close(); }
+        };
+        Shown += delegate { box.Focus(); };
+    }
+
+    void Fill(float s)
+    {
+        var titleFont = new Font("Microsoft YaHei UI", 14f * s, FontStyle.Bold);
+        var secFont = new Font("Microsoft YaHei UI", 11f * s, FontStyle.Bold);
+        var subFont = new Font("Microsoft YaHei UI", 10f * s, FontStyle.Bold);
+        var bodyFont = new Font("Microsoft YaHei UI", 9.5f * s);
+        foreach (string raw in Lines)
+        {
+            string text = raw;
+            Font f = bodyFont;
+            Color c = Color.FromArgb(215, 215, 215);
+            if (raw == "xg 帮助") { f = titleFont; c = Color.FromArgb(120, 190, 255); }
+            else if (raw.StartsWith("## ")) { text = raw.Substring(3); f = secFont; c = Color.FromArgb(120, 190, 255); }
+            else if (raw.StartsWith("### ")) { text = raw.Substring(4); f = subFont; c = Color.FromArgb(235, 235, 235); }
+            box.SelectionStart = box.TextLength;
+            box.SelectionFont = f;
+            box.SelectionColor = c;
+            box.SelectedText = text + "\n";
+        }
+    }
+}
+
+// 历史查询窗的列表：原生 ListBox 收到 WM_CHAR 会做前缀查找（整条路径从头比），
+// 这里先截住、交给 HistForm 当关键词输入——和主列表 IconList 截 WM_CHAR 一个路子。
+class HistList : ListBox
+{
+    public Func<char, bool> TypeChar;
+
+    const int WM_CHAR = 0x0102;
+
+    protected override void WndProc(ref Message m)
+    {
+        if (m.Msg == WM_CHAR && TypeChar != null)
+        {
+            char c = (char)m.WParam.ToInt32();
+            if (TypeChar(c)) return;
+        }
+        base.WndProc(ref m);
     }
 }
 
