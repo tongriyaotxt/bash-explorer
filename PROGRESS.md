@@ -63,7 +63,8 @@
    `Xg.GetImeComposition`（`ImmGetCompositionStringW(GCS_COMPSTR)`）+ `ShowImeComposition`：
    正在拼的拼音实时显示在查询行（`taBuf + comp`，只预览不参与过滤），组合结束/失焦恢复已提交查询显示。
 8. **hist 排序**：`hist -t`（按最近）/ `-c`（按次数）/ 默认 frecency 本来就有，本轮补上查询窗里直接
-   `Ctrl+T` 切换 按常用 → 按最近 → 按次数（`HistForm.CycleSort`），底部提示把当前排序放到最左边、别被截断。
+   `Ctrl+T` 切换 按常用 → 按最近 → 按次数（`HistForm.CycleSort`），底部提示把当前排序放到最左边、别被截断；
+   用户问"到底按最近还是次数"后，底栏直接写清公式（`SortDesc`：`按常用 = 次数÷(1+天数/14)`）并进帮助。
 
 **验证**：
 
@@ -79,7 +80,8 @@
 
 **提交**：`b3429e8`（hist 关键词 / 撤销 / help）、`f81a2c4`（统一动作历史）、`2e08c7c`（弹窗滚轮转发）、
 `74d9306`（IME 候选窗 / 模态滚轮 / hist 排序）、`ca5302d`（主界面 IME caret）、
-`03ba84a`（caret 夹进列表，候选窗跟随）、`fix(xg): native-like IME popup position + inline composition preview`（本轮）
+`03ba84a`（caret 夹进列表，候选窗跟随）、`4a303ce`（原生样式候选窗 + 拼音预览）、
+`docs(hist): spell out sort formula in dialog hint and help`（本轮）
 
 ---
 

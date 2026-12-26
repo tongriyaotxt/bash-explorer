@@ -5171,6 +5171,13 @@ class HistForm : Form
         return sort == "count" ? "按次数" : sort == "time" ? "按最近" : "按常用";
     }
 
+    string SortDesc()
+    {
+        return sort == "count" ? "按次数（多→少）"
+             : sort == "time" ? "按最近（新→旧）"
+             : "按常用 = 次数÷(1+天数/14)";
+    }
+
     // 查询窗里直接切排序：按常用 → 按最近 → 按次数 → 按常用（Ctrl+T；命令行参数 hist -t / -c 仍是初始排序）
     public void CycleSort()
     {
@@ -5190,7 +5197,7 @@ class HistForm : Form
         foreach (var e in rows) list.Items.Add(e.Path);
         list.EndUpdate();
         if (list.Items.Count > 0) list.SelectedIndex = 0;
-        hint.Text = "  " + SortName() + "（Ctrl+T 切换） · " + rows.Count + " 条" +
+        hint.Text = "  " + SortDesc() + " · Ctrl+T 切换 · " + rows.Count + " 条" +
                     (q.Length > 0 ? "（关键词：" + q + "）" : "") +
                     "   ·   直接输入关键词 · ↑↓ 选择 · Enter 跳转 · Esc 清空/关闭   ·   " + History.FilePath;
     }
@@ -5351,6 +5358,7 @@ class HelpForm : Form
         "  pwd — 显示当前完整路径",
         "  up / back — 上一级 / 后退",
         "  hist [-t|-c|-x] [关键词…] — 历史文件夹查询窗；-t 按最近、-c 按次数、-x 清空，查询窗里 Ctrl+T 切排序",
+        "    默认按常用 = 次数 ÷ (1 + 距今天数/14)（最近去得多排前面）；每条右侧显示次数和最近时间",
         "### 查看",
         "  ls [-l] [目录] — 明细列表；-t 按时间、-S 按大小、-r 反向",
         "  ic / icons — 图标视图（真缩略图）",
