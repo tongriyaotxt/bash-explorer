@@ -129,7 +129,8 @@ WinForms 图形界面：顶部面包屑 + 工具条 + 命令行，中间是资�
   焦点在查询框时也按鼠标位置把滚轮转给列表 / 正文（`WheelForwarder`）；主窗口的滚轮转发只在主窗口
   是活动窗口时生效，模态弹窗开着时不再抢走滚轮
 - **中文输入法候选窗**：没按 `Ctrl+L`、在列表里直接打中文时，候选窗贴在顶部查询行 `⌕`（或左下角药丸）旁边；
-  `hist` 列表里打中文时贴在顶部查询框（IMM32 `ImmSetCompositionWindow` / `ImmSetCandidateWindow`）
+  `hist` 列表里打中文时贴在顶部查询框（IMM32 `ImmSetCompositionWindow` / `ImmSetCandidateWindow`，
+  并临时建系统 caret——微软拼音这类 IME 按 `GetCaretPos` 定位候选窗）
 - 右键菜单（选中项）：打开 / 打开方式… / 用系统程序打开 / 在资源管理器中打开（文件夹）/
   在资源管理器中显示 / 在终端中打开 / 复制 `Ctrl+C` / 剪切 `Ctrl+X` / 粘贴到此处 /
   复制路径 `Ctrl+Shift+C` / 复制名称 / 创建快捷方式 / 重命名 `F2` / 移到回收站 `Delete` /
@@ -223,7 +224,9 @@ explorer-bash/
 8. **IME 候选窗位置**：焦点在 ListView / ListBox 上打中文时，输入法不知道"输入线"在哪，候选窗乱弹。
    修法：截 `WM_IME_STARTCOMPOSITION` / `WM_IME_COMPOSITION`，用 IMM32 的
    `ImmSetCompositionWindow`（`CFS_POINT`）+ `ImmSetCandidateWindow`（`CFS_CANDIDATEPOS`）
-   把候选窗定位到查询行 / 查询框的客户区坐标（`Xg.SetImeWindowPos`）。
+   把候选窗定位到查询行 / 查询框的客户区坐标（`Xg.SetImeWindowPos`）；`ListView` 的 base 会重置 IME 位置，
+   所以处理完要再定一次。微软拼音这类中文 IME 还看系统 caret（`GetCaretPos`），列表没有 caret，
+   于是组合期间临时 `CreateCaret` + `SetCaretPos` 到查询行，`WM_IME_ENDCOMPOSITION` / `WM_KILLFOCUS` 时销毁。
 
 ---
 

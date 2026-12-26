@@ -11,7 +11,7 @@
 **需求**：① `hist` 界面里也能用主列表那套关键词匹配找东西；② `Ctrl+Z` 等快捷键用不了
 （含 `Ctrl+Shift+Z`）；③ 怎么从图标视图变回列表；④ `help` 显示看不全、写得不好；
 ⑤ 有的弹窗触控板两指上下划没反应；⑥ `hist` 的 `-t`（按最近）；⑦ hist 列表上下滑动仍不好使；
-⑧ 没按 `Ctrl+L` 时列表直接打中文，输入法候选窗不在输入行附近。
+⑧ 没按 `Ctrl+L` 时列表直接打中文，输入法候选窗不在输入行附近；⑨ 主界面输入法仍不对（hist 已好）。
 
 **做法**（`xs/xg.cs`）：
 
@@ -49,6 +49,10 @@
    `ImePosition` 回调 → `Xg.SetImeWindowPos`（IMM32 `ImmSetCompositionWindow` CFS_POINT +
    `ImmSetCandidateWindow` CFS_CANDIDATEPOS）。主窗口锚到顶部命令行 `⌕` / 左下角药丸（`PositionImeAtQuery`），
    `hist` 列表锚到顶部查询框（`PositionImeAtFilter`）；`ApplyTypeAhead` 每次更新查询也重新定位。
+   用户反馈 hist 好了（hist 默认焦点在真实 TextBox）但主界面不行：ListView 的 base 会重置 IME 位置，
+   改为 `base.WndProc` 前后各定一次；微软拼音这类 IME 还按系统 caret（`GetCaretPos`）定位候选窗，
+   列表没有 caret → 组合期间临时 `CreateCaret`/`SetCaretPos` 到查询行（`ShowImeCaretAtQuery`），
+   `WM_IME_ENDCOMPOSITION`/`WM_KILLFOCUS`/关窗销毁（`Xg.DestroyImeCaret`）；锚点 x 跟到已输入前缀末尾。
 8. **hist 排序**：`hist -t`（按最近）/ `-c`（按次数）/ 默认 frecency 本来就有，本轮补上查询窗里直接
    `Ctrl+T` 切换 按常用 → 按最近 → 按次数（`HistForm.CycleSort`），底部提示把当前排序放到最左边、别被截断。
 
@@ -65,7 +69,7 @@
   没关用户的窗口；`xg.exe.prev` 里是 12/25 的产物，`xg.exe.old-20261227-0303` 是当轮撤销版的产物。
 
 **提交**：`b3429e8`（hist 关键词 / 撤销 / help）、`f81a2c4`（统一动作历史）、`2e08c7c`（弹窗滚轮转发）、
-`fix(xg): IME candidate near query line, hist scroll under modal, hist sort toggle`（本轮）
+`74d9306`（IME 候选窗 / 模态滚轮 / hist 排序）、`fix(xg): IME caret anchor for list type-ahead`（本轮；主界面 IME）
 
 ---
 

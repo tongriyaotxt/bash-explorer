@@ -160,6 +160,40 @@ static class Xg
     [DllImport("imm32.dll")] static extern bool ImmReleaseContext(IntPtr hWnd, IntPtr hIMC);
     [DllImport("imm32.dll")] static extern bool ImmSetCompositionWindow(IntPtr hIMC, ref COMPOSITIONFORM lpCompForm);
     [DllImport("imm32.dll")] static extern bool ImmSetCandidateWindow(IntPtr hIMC, ref CANDIDATEFORM lpCandidate);
+    [DllImport("user32.dll")] static extern bool CreateCaret(IntPtr hWnd, IntPtr hBitmap, int nWidth, int nHeight);
+    [DllImport("user32.dll")] static extern bool SetCaretPos(int X, int Y);
+    [DllImport("user32.dll")] static extern bool ShowCaret(IntPtr hWnd);
+    [DllImport("user32.dll")] static extern bool HideCaret(IntPtr hWnd);
+    [DllImport("user32.dll")] static extern bool DestroyCaret();
+    static IntPtr imeCaretOwner;
+
+    // 微软拼音这类中文输入法定位候选窗看的是系统 caret（GetCaretPos），
+    // 光调 ImmSetCandidateWindow 有时不认；列表控件没有 caret，临时给它建一个，
+    // 摆到查询行的位置（Chromium 的 Windows IME 处理也是这个办法）。
+    public static void ShowImeCaret(IntPtr hwnd, int x, int y, int height)
+    {
+        try
+        {
+            if (imeCaretOwner != hwnd)
+            {
+                if (imeCaretOwner != IntPtr.Zero) return;      // 别的控件正用着
+                if (height < 1) height = 16;
+                if (!CreateCaret(hwnd, IntPtr.Zero, 1, height)) return;
+                imeCaretOwner = hwnd;
+            }
+            SetCaretPos(x, y);
+            ShowCaret(hwnd);
+        }
+        catch { }
+    }
+
+    public static void DestroyImeCaret(IntPtr hwnd)
+    {
+        if (imeCaretOwner == IntPtr.Zero) return;
+        if (hwnd != IntPtr.Zero && imeCaretOwner != hwnd) return;
+        try { HideCaret(imeCaretOwner); DestroyCaret(); } catch { }
+        imeCaretOwner = IntPtr.Zero;
+    }
 
     // 把 hwnd 的输入法组合窗/候选窗挪到 (x, y)（相对 hwnd 客户区）；below 是候选窗再往下让多少像素
     public static void SetImeWindowPos(IntPtr hwnd, int x, int y, int below)
@@ -745,7 +779,8 @@ class Frm : Form, IMessageFilter
             if ((Control.ModifierKeys & (Keys.Control | Keys.Alt)) != 0) return false;
             return TypeAheadChar(c);
         };
-        lv.ImePosition = PositionImeAtQuery;
+        lv.ImePosition = delegate { PositionImeAtQuery(); ShowImeCaretAtQuery(); };
+        lv.ImeEnd = delegate { Xg.DestroyImeCaret(lv.Handle); };
         lv.SelectedIndexChanged += delegate
         {
             UpdateStatus();
@@ -787,7 +822,11 @@ class Frm : Form, IMessageFilter
             catch { }
         };
         Activated += delegate { if (!txtCmd.Focused && lv.Focused != true) FocusList(); };
-        FormClosed += delegate { taTimer.Stop(); taPreview.Stop(); DisposePreviewImage(); ClearBigImages(); };
+        FormClosed += delegate
+        {
+            Xg.DestroyImeCaret(IntPtr.Zero);
+            taTimer.Stop(); taPreview.Stop(); DisposePreviewImage(); ClearBigImages();
+        };
 
         LoadFolder(start);
         undoStack.Clear();                      // 初始定位不算"动作"
@@ -1015,21 +1054,48 @@ class Frm : Form, IMessageFilter
 
     // 输入法组合 / 候选窗跟着查询显示的位置走：在列表里直接打中文（没按 Ctrl+L）时，
     // 候选窗不能按 ListView 的默认位置乱弹——查询显示在顶部命令行（或左下角药丸）就贴到那儿。
+    // 查询行在 lv 客户区里的坐标（组合窗 / 候选窗 / 系统 caret 都锚到这里）
+    Point QueryImeAnchor()
+    {
+        Point anchor;
+        if (txtCmd.TextLength == 0 || taMirror)
+        {
+            int cx = (int)(4 * scale);
+            try
+            {
+                Point cp = txtCmd.GetPositionFromCharIndex(txtCmd.TextLength);
+                if (cp.X > 0) cx = cp.X + 2;      // 贴着已输入的查询前缀末尾
+            }
+            catch { }
+            anchor = txtCmd.PointToScreen(new Point(cx, txtCmd.ClientSize.Height / 2));
+        }
+        else
+        {
+            PositionTypeAhead();
+            anchor = lblTypeAhead.PointToScreen(new Point((int)(8 * scale), lblTypeAhead.Height / 2));
+        }
+        return lv.PointToClient(anchor);
+    }
+
     void PositionImeAtQuery()
     {
         if (lv == null || !lv.IsHandleCreated) return;
         try
         {
-            Point anchor;
-            if (txtCmd.TextLength == 0 || taMirror)
-                anchor = txtCmd.PointToScreen(new Point((int)(4 * scale), txtCmd.ClientSize.Height / 2));
-            else
-            {
-                PositionTypeAhead();
-                anchor = lblTypeAhead.PointToScreen(new Point((int)(8 * scale), lblTypeAhead.Height / 2));
-            }
-            Point p = lv.PointToClient(anchor);
+            Point p = QueryImeAnchor();
             Xg.SetImeWindowPos(lv.Handle, p.X, p.Y, (int)(txtCmd.Height / 2 + 6 * scale));
+        }
+        catch { }
+    }
+
+    // 中文输入法（微软拼音）按系统 caret 定位候选窗；列表没有 caret，组合期间临时建一个
+    void ShowImeCaretAtQuery()
+    {
+        if (lv == null || !lv.IsHandleCreated) return;
+        try
+        {
+            Point p = QueryImeAnchor();
+            Xg.ShowImeCaret(lv.Handle, p.X, p.Y, Math.Max(14, (int)(18 * scale)));
         }
         catch { }
     }
@@ -4341,7 +4407,8 @@ class Frm : Form, IMessageFilter
                             x => x.Path.EndsWith("__xg_hist_probe", StringComparison.OrdinalIgnoreCase));
                         bool clearOk = hf.ClearKeyword() && hf.KeywordText.Length == 0 && !hf.ClearKeyword();
                         Xg.SendMessage(hf.ListHandle, 0x010D, IntPtr.Zero, IntPtr.Zero);   // WM_IME_STARTCOMPOSITION
-                        bool imeOk = hf.ImeCalls == 1;
+                        bool imeOk = hf.ImeCalls >= 1;
+                        Xg.SendMessage(hf.ListHandle, 0x010E, IntPtr.Zero, IntPtr.Zero);   // WM_IME_ENDCOMPOSITION
                         bool sortOk = hf.SortLabel == "按常用";
                         hf.CycleSort();
                         sortOk = sortOk && hf.SortLabel == "按最近";
@@ -4655,7 +4722,7 @@ class Frm : Form, IMessageFilter
                 lv.ImePosition = delegate { imeHits++; PositionImeAtQuery(); };
                 Xg.SendMessage(lv.Handle, 0x010D, IntPtr.Zero, IntPtr.Zero);   // WM_IME_STARTCOMPOSITION
                 lv.ImePosition = oldIme;
-                sb.AppendLine((imeHits == 1 ? "ime ok:  " : "FAIL ime: ") +
+                sb.AppendLine((imeHits >= 1 ? "ime ok:  " : "FAIL ime: ") +
                               "WM_IME_STARTCOMPOSITION -> callback=" + imeHits);
 
                 // Ctrl+L 回命令行；命令行空着按 Esc 再回列表
@@ -4954,11 +5021,14 @@ class HistForm : Form
         list.DoubleClick += delegate { Choose(); };
         list.KeyDown += ListKey;
         list.TypeChar = HistTypeChar;               // 列表里直接打字 = 往关键词里加字符
-        list.ImePosition = PositionImeAtFilter;     // 列表里打中文时，候选窗贴到顶部查询框
+        list.ImePosition = delegate { PositionImeAtFilter(); ShowImeCaretAtFilter(); };
+        list.ImeEnd = delegate { Xg.DestroyImeCaret(list.Handle); };
         filter.TextChanged += delegate { Reload(); };
         filter.KeyDown += FilterKey;
         Shown += delegate { Reload(); filter.Focus(); };
         Xg.HookWheelForward(this, list);            // 焦点在查询框时，触控板划列表也要能滚
+        FormClosed += delegate { Xg.DestroyImeCaret(IntPtr.Zero); };
+        Disposed += delegate { Xg.DestroyImeCaret(IntPtr.Zero); };
         KeyDown += delegate(object s2, KeyEventArgs e)
         {
             if (e.KeyCode == Keys.Escape)
@@ -5031,6 +5101,20 @@ class HistForm : Form
         return true;
     }
 
+    // 查询框在列表客户区里的坐标（输入法组合窗 / 候选窗 / 系统 caret 都锚到这里）
+    Point FilterImeAnchor()
+    {
+        int cx = (int)(4 * sc);
+        try
+        {
+            Point cp = filter.GetPositionFromCharIndex(filter.TextLength);
+            if (cp.X > 0) cx = cp.X + 2;
+        }
+        catch { }
+        Point anchor = filter.PointToScreen(new Point(cx, filter.ClientSize.Height / 2));
+        return list.PointToClient(anchor);
+    }
+
     // 焦点在历史列表里打中文：输入法候选窗贴到顶部查询框（和主窗口 type-ahead 同一个套路）
     void PositionImeAtFilter()
     {
@@ -5038,9 +5122,19 @@ class HistForm : Form
         if (list == null || !list.IsHandleCreated) return;
         try
         {
-            Point anchor = filter.PointToScreen(new Point((int)(4 * sc), filter.ClientSize.Height / 2));
-            Point p = list.PointToClient(anchor);
+            Point p = FilterImeAnchor();
             Xg.SetImeWindowPos(list.Handle, p.X, p.Y, (int)(filter.Height / 2 + 6 * sc));
+        }
+        catch { }
+    }
+
+    void ShowImeCaretAtFilter()
+    {
+        if (list == null || !list.IsHandleCreated) return;
+        try
+        {
+            Point p = FilterImeAnchor();
+            Xg.ShowImeCaret(list.Handle, p.X, p.Y, Math.Max(14, (int)(18 * sc)));
         }
         catch { }
     }
@@ -5235,14 +5329,19 @@ class HistList : ListBox
 {
     public Func<char, bool> TypeChar;
     public Action ImePosition;                  // 输入法组合/候选窗定位回调
+    public Action ImeEnd;                       // 组合结束 / 失焦：收掉临时 caret
 
     const int WM_CHAR = 0x0102;
+    const int WM_KILLFOCUS = 0x0008;
     const int WM_IME_STARTCOMPOSITION = 0x010D;
+    const int WM_IME_ENDCOMPOSITION = 0x010E;
     const int WM_IME_COMPOSITION = 0x010F;
 
     protected override void WndProc(ref Message m)
     {
-        if ((m.Msg == WM_IME_STARTCOMPOSITION || m.Msg == WM_IME_COMPOSITION) && ImePosition != null)
+        if ((m.Msg == WM_IME_ENDCOMPOSITION || m.Msg == WM_KILLFOCUS) && ImeEnd != null) ImeEnd();
+        bool imeMsg = m.Msg == WM_IME_STARTCOMPOSITION || m.Msg == WM_IME_COMPOSITION;
+        if (imeMsg && ImePosition != null)
             ImePosition();
         if (m.Msg == WM_CHAR && TypeChar != null)
         {
@@ -5250,6 +5349,8 @@ class HistList : ListBox
             if (TypeChar(c)) return;
         }
         base.WndProc(ref m);
+        // ListView 的 base 处理 IME 消息时可能把组合窗位置重置回控件原点——处理完再定一次
+        if (imeMsg && ImePosition != null) ImePosition();
     }
 }
 
@@ -5288,16 +5389,21 @@ class IconList : ListView
     // 返回 true = 这个字符已被消费（不再交给原生 ListView）
     public Func<char, bool> TypeChar;
     public Action ImePosition;                  // 输入法组合/候选窗定位回调
+    public Action ImeEnd;                       // 组合结束 / 失焦：收掉临时 caret
 
     const int WM_CHAR = 0x0102;
+    const int WM_KILLFOCUS = 0x0008;
     const int WM_IME_STARTCOMPOSITION = 0x010D;
+    const int WM_IME_ENDCOMPOSITION = 0x010E;
     const int WM_IME_COMPOSITION = 0x010F;
 
     // 原生 ListView 收到 WM_CHAR 会自己找前缀、改选中项；这里先截住，
     // 让 xg 的 type-ahead 独占输入，避免两套查找各选各的。
     protected override void WndProc(ref Message m)
     {
-        if ((m.Msg == WM_IME_STARTCOMPOSITION || m.Msg == WM_IME_COMPOSITION) && ImePosition != null)
+        if ((m.Msg == WM_IME_ENDCOMPOSITION || m.Msg == WM_KILLFOCUS) && ImeEnd != null) ImeEnd();
+        bool imeMsg = m.Msg == WM_IME_STARTCOMPOSITION || m.Msg == WM_IME_COMPOSITION;
+        if (imeMsg && ImePosition != null)
             ImePosition();
         if (m.Msg == WM_CHAR && TypeChar != null)
         {
@@ -5305,6 +5411,7 @@ class IconList : ListView
             if (TypeChar(c)) return;
         }
         base.WndProc(ref m);
+        if (imeMsg && ImePosition != null) ImePosition();
     }
 
     protected override void OnMouseWheel(MouseEventArgs e)

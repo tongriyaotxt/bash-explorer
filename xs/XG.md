@@ -127,6 +127,10 @@ ta select    只选中第一个命中，列表不动（Nautilus type-ahead 补�
   会触发 `PositionImeAtQuery`（`IconList.WndProc` 转进来），用 IMM32 的
   `ImmSetCompositionWindow` / `ImmSetCandidateWindow` 把组合窗和候选窗贴到查询显示的地方
   （顶部命令行 `⌕` 或左下角药丸）；`hist` 列表里打中文时贴到顶部查询框（`PositionImeAtFilter`）。
+  微软拼音这类中文 IME 按系统 caret（`GetCaretPos`）定位候选窗，而列表控件没有 caret——
+  组合期间临时 `CreateCaret` / `SetCaretPos` 到查询行（`ShowImeCaretAtQuery`），
+  `WM_IME_ENDCOMPOSITION` / `WM_KILLFOCUS` / 关窗时销毁；`ListView` 的 base 可能重置 IME 位置，
+  所以 `WndProc` 在 `base.WndProc` 前后各定一次。
 - **select**：前缀匹配，按当前排序取第一个，不重排、不过滤；1 秒没新输入自动清空前缀；
   `↑` `↓` 会先清掉前缀再挪（列表没过滤，前缀只负责"选中第一个"，留着两套状态会打架）。
 - `Space` 不参与查询（Nautilus 的 `nautilus_query_editor_handle_event` 明确把 Space / Menu / keynav 放回视图）。
