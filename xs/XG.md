@@ -134,6 +134,9 @@ ta select    只选中第一个命中，列表不动（Nautilus type-ahead 补�
   `SetCaretPos` / `GetCaretPos` 都"成功"，但候选窗仍会掉到屏幕左上角；夹到列表顶边（紧挨查询行下方）才对。
   `WM_IME_REQUEST` 的 `IMR_QUERYCHARPOSITION` / `IMR_COMPOSITIONWINDOW` / `IMR_CANDIDATEWINDOW`
   也按同一锚点回答（`Xg.FillImeRequest`）。
+  为对齐原生输入框效果：锚点 x 改到命令行左内边距（`pnlCmd` 左 padding），caret 高度 1px、候选偏移 0，
+  候选窗紧贴查询行下方（盖住列表表头）；组合串用 `ImmGetCompositionStringW(GCS_COMPSTR)` 实时预览到查询行
+  （`ShowImeComposition`，只改显示不参与过滤；`WM_IME_ENDCOMPOSITION` / 失焦时恢复）。
 - **select**：前缀匹配，按当前排序取第一个，不重排、不过滤；1 秒没新输入自动清空前缀；
   `↑` `↓` 会先清掉前缀再挪（列表没过滤，前缀只负责"选中第一个"，留着两套状态会打架）。
 - `Space` 不参与查询（Nautilus 的 `nautilus_query_editor_handle_event` 明确把 Space / Menu / keynav 放回视图）。

@@ -57,7 +57,11 @@
    全 True、`GetCaretPos` 也读到 `(53,-27)`，但候选窗仍掉在屏幕左上角；把 caret 的 y 夹到 0
    （列表顶边、紧贴查询行下方）后，用真实微软拼音输入 ni 复测，候选窗出现在列表顶边、对齐查询行起点。
    另补 `WM_IME_REQUEST` 处理（`IMR_QUERYCHARPOSITION` / `IMR_COMPOSITIONWINDOW` / `IMR_CANDIDATEWINDOW`
-   → `Xg.FillImeRequest`），候选窗下移量收到 6px。
+   → `Xg.FillImeRequest`）。
+   用户再发截图要"原生输入框那种效果"：锚点 x 从查询文字开头改到命令行左内边距（`pnlCmd` 左 padding），
+   caret 高度 1px、候选偏移 0 → 候选窗紧贴查询行下方、盖住列表表头；同时新增组合串预览
+   `Xg.GetImeComposition`（`ImmGetCompositionStringW(GCS_COMPSTR)`）+ `ShowImeComposition`：
+   正在拼的拼音实时显示在查询行（`taBuf + comp`，只预览不参与过滤），组合结束/失焦恢复已提交查询显示。
 8. **hist 排序**：`hist -t`（按最近）/ `-c`（按次数）/ 默认 frecency 本来就有，本轮补上查询窗里直接
    `Ctrl+T` 切换 按常用 → 按最近 → 按次数（`HistForm.CycleSort`），底部提示把当前排序放到最左边、别被截断。
 
@@ -75,7 +79,7 @@
 
 **提交**：`b3429e8`（hist 关键词 / 撤销 / help）、`f81a2c4`（统一动作历史）、`2e08c7c`（弹窗滚轮转发）、
 `74d9306`（IME 候选窗 / 模态滚轮 / hist 排序）、`ca5302d`（主界面 IME caret）、
-`fix(xg): clamp IME caret into list so candidate window follows`（本轮；实测修正）
+`03ba84a`（caret 夹进列表，候选窗跟随）、`fix(xg): native-like IME popup position + inline composition preview`（本轮）
 
 ---
 

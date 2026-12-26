@@ -231,6 +231,9 @@ explorer-bash/
    但微软拼音仍把候选窗掉到屏幕左上角；把 y 夹到 0（列表顶边、紧挨查询行下方）后才真正跟着走。
    同时处理 `WM_IME_REQUEST`（`IMR_QUERYCHARPOSITION` / `IMR_COMPOSITIONWINDOW` / `IMR_CANDIDATEWINDOW`），
    输入法问位置就直接按锚点回答。
+   最后对齐原生输入框效果：锚点 x 用命令行左内边距、caret 高度 1px、候选偏移 0（候选窗紧贴查询行下方、
+   盖住列表表头）；并用 `ImmGetCompositionStringW(GCS_COMPSTR)` 把正在拼的拼音实时预览到查询行
+   （只预览、不参与过滤，组合结束恢复已提交查询的显示）。
 
 ---
 

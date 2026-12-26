@@ -169,6 +169,8 @@ static class Xg
     [DllImport("imm32.dll")] static extern bool ImmReleaseContext(IntPtr hWnd, IntPtr hIMC);
     [DllImport("imm32.dll")] static extern bool ImmSetCompositionWindow(IntPtr hIMC, ref COMPOSITIONFORM lpCompForm);
     [DllImport("imm32.dll")] static extern bool ImmSetCandidateWindow(IntPtr hIMC, ref CANDIDATEFORM lpCandidate);
+    [DllImport("imm32.dll", CharSet = CharSet.Unicode)]
+    static extern int ImmGetCompositionStringW(IntPtr hIMC, int dwIndex, IntPtr lpBuf, int dwBufLen);
     [DllImport("user32.dll")] static extern bool CreateCaret(IntPtr hWnd, IntPtr hBitmap, int nWidth, int nHeight);
     [DllImport("user32.dll")] static extern bool SetCaretPos(int X, int Y);
     [DllImport("user32.dll")] static extern bool ShowCaret(IntPtr hWnd);
@@ -268,6 +270,30 @@ static class Xg
         }
         catch { }
         return false;
+    }
+
+    // 取输入法当前正在组合的字符串（拼音），给命令行做预览显示用
+    public static string GetImeComposition(IntPtr hwnd)
+    {
+        try
+        {
+            IntPtr himc = ImmGetContext(hwnd);
+            if (himc == IntPtr.Zero) return null;
+            try
+            {
+                int bytes = ImmGetCompositionStringW(himc, 0x0008 /*GCS_COMPSTR*/, IntPtr.Zero, 0);
+                if (bytes <= 0) return "";
+                IntPtr buf = Marshal.AllocHGlobal(bytes);
+                try
+                {
+                    int got = ImmGetCompositionStringW(himc, 0x0008, buf, bytes);
+                    return got > 0 ? Marshal.PtrToStringUni(buf, got / 2) : "";
+                }
+                finally { Marshal.FreeHGlobal(buf); }
+            }
+            finally { ImmReleaseContext(hwnd, himc); }
+        }
+        catch { return null; }
     }
 
     public const uint SHGFI_ICON = 0x100, SHGFI_SMALLICON = 0x1, SHGFI_LARGEICON = 0x0,
@@ -718,6 +744,7 @@ class Frm : Form, IMessageFilter
     readonly Timer taPreview = new Timer();     // 连续输入时推迟预览，避免每敲一个字都去取缩略图
     Label lblTypeAhead;
     bool taMirror;                              // 前缀是否正显示在顶部命令行里（Nautilus 式）
+    bool imeComposing;                          // 正在显示输入法组合串预览
     // Nautilus 有两条路：
     //   search = 打字过滤列表（上游默认，nautilus-window-slot.c 里 set_search_visible(TRUE)）
     //   select = 只选中第一个命中项，不过滤（社区 type-ahead 补丁）
@@ -830,7 +857,8 @@ class Frm : Form, IMessageFilter
             return TypeAheadChar(c);
         };
         lv.ImePosition = delegate { PositionImeAtQuery(); ShowImeCaretAtQuery(); };
-        lv.ImeEnd = delegate { Xg.DestroyImeCaret(lv.Handle); };
+        lv.ImeEnd = delegate { Xg.DestroyImeCaret(lv.Handle); ShowImeComposition(""); };
+        lv.ImeComposition = ShowImeComposition;
         lv.ImeRequest = HandleImeRequest;
         lv.SelectedIndexChanged += delegate
         {
@@ -1103,6 +1131,43 @@ class Frm : Form, IMessageFilter
         lblPrompt.Text = "❯";
     }
 
+    // 输入法组合串（拼音）预览：和原生输入框一样，在查询行里实时显示 taBuf + 正在拼的拼音；
+    // 只改显示，不参与过滤（过滤仍以已提交的 taBuf 为准）。组合结束清掉预览、恢复已提交查询的显示。
+    void ShowImeComposition(string comp)
+    {
+        try
+        {
+            if (string.IsNullOrEmpty(comp))
+            {
+                if (!imeComposing) return;
+                imeComposing = false;
+                if (taBuf.Length > 0) ApplyTypeAhead();
+                else { TypeAheadReset(false); UpdateStatus(); }
+                return;
+            }
+            imeComposing = true;
+            string p = taBuf.ToString();
+            if (txtCmd.TextLength == 0 || taMirror)
+            {
+                taMirror = true;
+                compBusy = true;
+                txtCmd.Text = p + comp;
+                txtCmd.SelectionStart = txtCmd.TextLength;
+                compBusy = false;
+                txtCmd.ForeColor = Color.FromArgb(150, 220, 255);
+                lblPrompt.Text = "⌕";
+                lblTypeAhead.Visible = false;
+            }
+            else
+            {
+                lblTypeAhead.Text = "❯ " + p + comp;
+                lblTypeAhead.Visible = true;
+                PositionTypeAhead();
+            }
+        }
+        catch { }
+    }
+
     // 输入法组合 / 候选窗跟着查询显示的位置走：在列表里直接打中文（没按 Ctrl+L）时，
     // 候选窗不能按 ListView 的默认位置乱弹——查询显示在顶部命令行（或左下角药丸）就贴到那儿。
     // 查询行在 lv 客户区里的坐标（组合窗 / 候选窗 / 系统 caret 都锚到这里）
@@ -1111,14 +1176,8 @@ class Frm : Form, IMessageFilter
         Point anchor;
         if (txtCmd.TextLength == 0 || taMirror)
         {
-            int cx = (int)(4 * scale);
-            try
-            {
-                Point cp = txtCmd.GetPositionFromCharIndex(txtCmd.TextLength);
-                if (cp.X > 0) cx = cp.X + 2;      // 贴着已输入的查询前缀末尾
-            }
-            catch { }
-            anchor = txtCmd.PointToScreen(new Point(cx, txtCmd.ClientSize.Height / 2));
+            // 和输入法在原生输入框里的表现对齐：候选窗贴命令行左缘（窗口内边距），紧挨查询行下方
+            anchor = pnlCmd.PointToScreen(new Point((int)(8 * scale), pnlCmd.ClientSize.Height / 2));
         }
         else
         {
@@ -1136,7 +1195,7 @@ class Frm : Form, IMessageFilter
         try
         {
             Point p = QueryImeAnchor();
-            Xg.SetImeWindowPos(lv.Handle, p.X, p.Y, (int)(6 * scale));
+            Xg.SetImeWindowPos(lv.Handle, p.X, p.Y, 0);
         }
         catch { }
     }
@@ -1148,7 +1207,7 @@ class Frm : Form, IMessageFilter
         try
         {
             Point p = QueryImeAnchor();
-            Xg.ShowImeCaret(lv.Handle, p.X, p.Y, Math.Max(14, (int)(18 * scale)));
+            Xg.ShowImeCaret(lv.Handle, p.X, p.Y, 1);   // 窄 caret：候选窗紧贴列表顶边（和命令行自然输入一致）
         }
         catch { }
     }
@@ -1160,7 +1219,7 @@ class Frm : Form, IMessageFilter
         {
             Point p = QueryImeAnchor();
             return Xg.FillImeRequest(wparam, lparam, lv, p,
-                (int)(6 * scale), Math.Max(14, (int)(18 * scale)));
+                0, 1);
         }
         catch { return false; }
     }
@@ -2605,6 +2664,7 @@ class Frm : Form, IMessageFilter
     void TypeAheadReset(bool restoreStatus)
     {
         taBuf.Length = 0;
+        imeComposing = false;
         taTimer.Stop();
         EndTypeAheadMirror();
         if (filtering)
@@ -5476,6 +5536,7 @@ class IconList : ListView
     public Func<char, bool> TypeChar;
     public Action ImePosition;                  // 输入法组合/候选窗定位回调
     public Action ImeEnd;                       // 组合结束 / 失焦：收掉临时 caret
+    public Action<string> ImeComposition;       // 组合字符串（拼音）预览，空串=组合结束
     public Func<int, IntPtr, bool> ImeRequest;  // WM_IME_REQUEST（IMR_QUERYCHARPOSITION 等）
 
     const int WM_CHAR = 0x0102;
@@ -5496,6 +5557,7 @@ class IconList : ListView
         }
         if ((m.Msg == WM_IME_ENDCOMPOSITION || m.Msg == WM_KILLFOCUS) && ImeEnd != null) ImeEnd();
         bool imeMsg = m.Msg == WM_IME_STARTCOMPOSITION || m.Msg == WM_IME_COMPOSITION;
+        if (m.Msg == WM_IME_ENDCOMPOSITION && ImeComposition != null) ImeComposition("");
         if (imeMsg && ImePosition != null)
             ImePosition();
         if (m.Msg == WM_CHAR && TypeChar != null)
@@ -5504,6 +5566,11 @@ class IconList : ListView
             if (TypeChar(c)) return;
         }
         base.WndProc(ref m);
+        if (m.Msg == WM_IME_COMPOSITION && ImeComposition != null && (m.LParam.ToInt32() & 0x0008) != 0)
+        {
+            string cs = Xg.GetImeComposition(Handle);
+            if (cs != null) ImeComposition(cs);
+        }
         if (imeMsg && ImePosition != null) ImePosition();
     }
 
