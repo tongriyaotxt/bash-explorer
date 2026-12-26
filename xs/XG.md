@@ -325,6 +325,7 @@ ex -s C:\Windows\notepad.exe  # 给文件 + -s → 进去并选中它
 查询窗里每条右边显示 `次数 × 最近时间`，底部一行给出条目数、排序方式、历史文件路径。
 查询窗里焦点在列表上也能直接敲关键词（`HistList.WndProc` 截 `WM_CHAR`，不再走 ListBox 原生前缀查找）；
 `Backspace` 删一个字符，`↑` 在第一行时回查询框（或 `Ctrl+F`），`Esc` 先清空关键词再关窗。
+列表支持鼠标滚轮 / 触控板两指上下划——焦点还在查询框时，`WheelForwarder` 会按鼠标位置把滚轮消息转发给列表。
 
 ---
 
@@ -352,7 +353,8 @@ ex -s C:\Windows\notepad.exe  # 给文件 + -s → 进去并选中它
 ## 帮助
 
 `help` / `?` 不再往状态栏挤一行——弹出深色可滚动帮助窗，按「导航 / 查看 / 文件 / 打开位置 / 其他」
-分组列出命令和快捷键，`Esc` 关闭。内容在 `HelpForm.Lines` 里维护。
+分组列出命令和快捷键，`Esc` 关闭；滚轮 / 触控板两指上下划可滚动正文（同样走 `WheelForwarder`）。
+内容在 `HelpForm.Lines` 里维护。
 
 ---
 
@@ -374,7 +376,8 @@ type-ahead 的自检是真建一个 `__xg_ta` 目录，按 `a → al → alp →
 另外用 `WM_CHAR` 直接打给 ListView，验的是"消息真的走到 `IconList.WndProc`"这条路径，不是只调内部函数。
 
 新增断言：`hist kw ok`（多关键词 AND）、`hist form ok`（`WM_CHAR` 进 `HistList` 后关键词追加 / Backspace / Esc 清空）、
-`help ok`（帮助窗文本完整、含 Ctrl+Z / F4）、`view ok`（F4 从图标视图回明细）、
+`help ok`（帮助窗文本完整、含 Ctrl+Z / F4）、`wheel ok`（焦点不在列表时滚轮转发后 `TopIndex` 真的变了）、
+`view ok`（F4 从图标视图回明细）、
 `undo ok` ×7（重命名 / 导航 / 视图 + 排序 / 新建 + Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z / 粘贴复制 / 粘贴移动 / 移到回收站还原）。
 
 `ex` 的自检走干跑（自检里临时设 `XG_EX_DRY=1`），把「无参 / 给目录 / 给文件 / `-s` / 不存在的目标」

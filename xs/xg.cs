@@ -167,6 +167,27 @@ static class Xg
         return true;
     }
 
+    // 弹窗里的触控板两指滚动 / 鼠标滚轮：对话框焦点常在输入框上，而 WM_MOUSEWHEEL 只发给
+    // 焦点窗口（再被父容器截住），悬停的列表 / 帮助正文就滚不动。按鼠标位置转发给可滚动控件。
+    public static void HookWheelForward(Form form, Control target)
+    {
+        WheelForwarder fwd = null;
+        form.Shown += delegate
+        {
+            if (fwd != null) return;
+            fwd = new WheelForwarder(target);
+            Application.AddMessageFilter(fwd);
+        };
+        Action release = delegate
+        {
+            if (fwd == null) return;
+            try { Application.RemoveMessageFilter(fwd); } catch { }
+            fwd = null;
+        };
+        form.FormClosed += delegate { release(); };
+        form.Disposed += delegate { release(); };
+    }
+
     public static IntPtr SystemImageList(uint which)
     {
         SHFILEINFO info = new SHFILEINFO();
@@ -4269,6 +4290,39 @@ class Frm : Form, IMessageFilter
         }
         catch (Exception exHelp) { sb.AppendLine("help EXCEPTION " + exHelp.Message); }
 
+        // 触控板/滚轮转发：焦点不在列表上（比如在查询框），指针停在列表里也要滚得动
+        try
+        {
+            using (var host = new Form())
+            {
+                host.ShowInTaskbar = false;
+                host.Opacity = 0;
+                host.StartPosition = FormStartPosition.Manual;
+                host.Location = new Point(0, 0);
+                host.Size = new Size(260, 180);
+                var lb = new ListBox();
+                lb.Dock = DockStyle.Fill;
+                for (int i = 0; i < 100; i++) lb.Items.Add("row " + i);
+                host.Controls.Add(lb);
+                host.Show();
+                lb.TopIndex = 0;
+                var fwd = new WheelForwarder(lb);
+                Rectangle lr = lb.RectangleToScreen(lb.ClientRectangle);
+                Message wm = new Message();
+                wm.HWnd = host.Handle;                       // 焦点窗口不是列表
+                wm.Msg = 0x020A;                             // WM_MOUSEWHEEL
+                wm.WParam = (IntPtr)((long)(-120) << 16);    // 向下滚一格
+                long lp = ((long)(lr.Left + 10) & 0xFFFF) | ((((long)(lr.Top + 10)) & 0xFFFF) << 16);
+                wm.LParam = (IntPtr)lp;
+                bool handled = fwd.PreFilterMessage(ref wm);
+                bool scrolled = lb.TopIndex > 0;
+                sb.AppendLine((handled && scrolled ? "wheel ok:  " : "FAIL wheel: ") +
+                              "focus!=list forwarded=" + handled + " topIndex=" + lb.TopIndex);
+                host.Close();
+            }
+        }
+        catch (Exception exWheel) { sb.AppendLine("wheel EXCEPTION " + exWheel.Message); }
+
         // 撤销 / 重做：重命名、新建、粘贴、移到回收站；Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y 走 ProcessCmdKey
         if (!rootsView)
         {
@@ -4800,6 +4854,7 @@ class HistForm : Form
         filter.TextChanged += delegate { Reload(); };
         filter.KeyDown += FilterKey;
         Shown += delegate { Reload(); filter.Focus(); };
+        Xg.HookWheelForward(this, list);            // 焦点在查询框时，触控板划列表也要能滚
         KeyDown += delegate(object s2, KeyEventArgs e)
         {
             if (e.KeyCode == Keys.Escape)
@@ -5020,6 +5075,7 @@ class HelpForm : Form
             if (e.KeyCode == Keys.Escape) { e.Handled = true; Close(); }
         };
         Shown += delegate { box.Focus(); };
+        Xg.HookWheelForward(this, box);             // 焦点不在正文时，触控板划也能滚
     }
 
     void Fill(float s)
@@ -5060,6 +5116,34 @@ class HistList : ListBox
             if (TypeChar(c)) return;
         }
         base.WndProc(ref m);
+    }
+}
+
+// 把 WM_MOUSEWHEEL / WM_MOUSEHWHEEL 按鼠标位置转给目标控件（对话框用；主窗口 lv 走 Frm 的 PreFilterMessage）
+public class WheelForwarder : IMessageFilter
+{
+    const int WM_MOUSEWHEEL = 0x020A;
+    const int WM_MOUSEHWHEEL = 0x020E;
+    readonly Control target;
+
+    public WheelForwarder(Control target) { this.target = target; }
+
+    public bool PreFilterMessage(ref Message m)
+    {
+        if (m.Msg != WM_MOUSEWHEEL && m.Msg != WM_MOUSEHWHEEL) return false;
+        if (target == null || !target.IsHandleCreated) return false;
+        if (m.HWnd == target.Handle) return false;       // 目标自己收到的，交给它原生处理
+        try
+        {
+            Rectangle r = target.RectangleToScreen(target.ClientRectangle);
+            long lp = m.LParam.ToInt64();
+            int x = (short)(lp & 0xFFFF);
+            int y = (short)((lp >> 16) & 0xFFFF);
+            if (!r.Contains(new Point(x, y))) return false;
+            Xg.SendMessage(target.Handle, (uint)m.Msg, m.WParam, m.LParam);
+            return true;
+        }
+        catch { return false; }
     }
 }
 

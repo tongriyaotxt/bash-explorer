@@ -9,7 +9,8 @@
 ## 2026-12-27 这轮：hist 关键词匹配 + 撤销/重做 + help 帮助窗
 
 **需求**：① `hist` 界面里也能用主列表那套关键词匹配找东西；② `Ctrl+Z` 等快捷键用不了
-（含 `Ctrl+Shift+Z`）；③ 怎么从图标视图变回列表；④ `help` 显示看不全、写得不好。
+（含 `Ctrl+Shift+Z`）；③ 怎么从图标视图变回列表；④ `help` 显示看不全、写得不好；
+⑤ 有的弹窗触控板两指上下划没反应。
 
 **做法**（`xs/xg.cs`）：
 
@@ -35,17 +36,23 @@
    `LvKeyDown` 从图标视图回到明细（`view ok`），帮助和文档里也写清楚。
 5. **help**：状态栏的那一长行换成 `HelpForm`（深色、可滚动 RichTextBox、按用途分组 + 快捷键 + 说明），
    `help` / `?` 弹窗显示，`Esc` 关闭；`HelpForm.Lines` 一处维护全部文案。
+6. **弹窗的触控板 / 滚轮**：`WM_MOUSEWHEEL` 只发给焦点窗口，`hist` 查询窗焦点在查询框时悬停列表收不到滚轮。
+   新增 `WheelForwarder : IMessageFilter` + `Xg.HookWheelForward(form, target)`：弹窗 `Shown` 时挂上，
+   按鼠标屏幕坐标把 `WM_MOUSEWHEEL` / `WM_MOUSEHWHEEL` 转发给列表 / 帮助正文，`FormClosed` / `Disposed` 时移除；
+   `HistForm` → `list`、`HelpForm` → `box` 都已接上（目标自己收到时放行，避免重复滚）。
 
 **验证**：
 
 - `build.ps1 -Test` 全绿：无 `FAIL` / `EXCEPTION`，Defender 干净，wt 起点断言照旧。
 - 新增自检：`hist kw ok`（多关键词 AND）、`hist form ok`（真 `WM_CHAR` 进 HistList → 追加 / Backspace / Esc 清空）、
-  `help ok`（可滚动帮助窗文本完整、含 Ctrl+Z / F4）、`view ok`（F4 icon→details）、
+  `help ok`（可滚动帮助窗文本完整、含 Ctrl+Z / F4）、`wheel ok`（焦点不在列表上，转发后 `TopIndex` 0→3）、
+  `view ok`（F4 icon→details）、
   `undo ok` ×7（重命名 / **导航** / **视图+排序** / 新建 + Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z / 粘贴复制 / 粘贴移动 / 回收站还原）。
 - 构建期间用户有 xg 窗口在跑：先把旧 exe 改名（`xg.exe.old-…` / `xg.exe.prev`）腾出路径再换新，
   没关用户的窗口；`xg.exe.prev` 里是 12/25 的产物，`xg.exe.old-20261227-0303` 是当轮撤销版的产物。
 
-**提交**：`feat(xg): keyword search in hist, undo/redo, and a scrollable help window`（本轮）
+**提交**：`b3429e8`（hist 关键词 / 撤销 / help）、`f81a2c4`（统一动作历史）、
+`fix(xg): forward touchpad/mouse wheel inside dialogs`（本轮）
 
 ---
 
