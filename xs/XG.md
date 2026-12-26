@@ -123,6 +123,10 @@ ta select    只选中第一个命中，列表不动（Nautilus type-ahead 补�
   `↑` `↓` / `PgUp` `PgDn` 在命中项里挪（**过滤不撤**，第二个命中也能选到；`Esc` 才退出搜索），
   `Backspace` 删字符，`Enter` 打开。**不递归、不落盘**（Nautilus 会递归搜索，见 `NAUTILUS.md`）。
 - search 和 `hist` 查询窗共用 `Xg.KeywordMatch`：空格分隔多个关键词时要求**全部命中**（顺序随意）。
+- **中文输入法候选窗**：没按 `Ctrl+L`、焦点还在列表上时，`WM_IME_STARTCOMPOSITION` / `WM_IME_COMPOSITION`
+  会触发 `PositionImeAtQuery`（`IconList.WndProc` 转进来），用 IMM32 的
+  `ImmSetCompositionWindow` / `ImmSetCandidateWindow` 把组合窗和候选窗贴到查询显示的地方
+  （顶部命令行 `⌕` 或左下角药丸）；`hist` 列表里打中文时贴到顶部查询框（`PositionImeAtFilter`）。
 - **select**：前缀匹配，按当前排序取第一个，不重排、不过滤；1 秒没新输入自动清空前缀；
   `↑` `↓` 会先清掉前缀再挪（列表没过滤，前缀只负责"选中第一个"，留着两套状态会打架）。
 - `Space` 不参与查询（Nautilus 的 `nautilus_query_editor_handle_event` 明确把 Space / Menu / keynav 放回视图）。
@@ -323,9 +327,12 @@ ex -s C:\Windows\notepad.exe  # 给文件 + -s → 进去并选中它
 
 默认排序是 **frecency**：`次数 / (1 + 距今天数/14)`——最近去得多排前面，不是单纯按次数。
 查询窗里每条右边显示 `次数 × 最近时间`，底部一行给出条目数、排序方式、历史文件路径。
+查询窗里按 `Ctrl+T` 依次切换排序：按常用 → **按最近** → 按次数 → 按常用（底部左侧一直显示当前排序）；
+`hist -t` 打开时初始就是「按最近」，`hist -c` 初始「按次数」。
 查询窗里焦点在列表上也能直接敲关键词（`HistList.WndProc` 截 `WM_CHAR`，不再走 ListBox 原生前缀查找）；
 `Backspace` 删一个字符，`↑` 在第一行时回查询框（或 `Ctrl+F`），`Esc` 先清空关键词再关窗。
 列表支持鼠标滚轮 / 触控板两指上下划——焦点还在查询框时，`WheelForwarder` 会按鼠标位置把滚轮消息转发给列表。
+（主窗口的滚轮转发只在主窗口是活动窗口时生效，模态弹窗开着时不再把滚轮抢去滚背后的列表。）
 
 ---
 
@@ -375,8 +382,9 @@ type-ahead 的自检是真建一个 `__xg_ta` 目录，按 `a → al → alp →
 `WM_KEYDOWN VK_DOWN` 给 ListView，断言过滤没被撤、焦点 0→1（`search + Down stays in results`）。
 另外用 `WM_CHAR` 直接打给 ListView，验的是"消息真的走到 `IconList.WndProc`"这条路径，不是只调内部函数。
 
-新增断言：`hist kw ok`（多关键词 AND）、`hist form ok`（`WM_CHAR` 进 `HistList` 后关键词追加 / Backspace / Esc 清空）、
+新增断言：`hist kw ok`（多关键词 AND）、`hist form ok`（`WM_CHAR` 进 `HistList` 后关键词追加 / Backspace / Esc 清空 + `imePos`）、
 `help ok`（帮助窗文本完整、含 Ctrl+Z / F4）、`wheel ok`（焦点不在列表时滚轮转发后 `TopIndex` 真的变了）、
+`ime ok`（`WM_IME_STARTCOMPOSITION` 真走到 `IconList.WndProc` 的定位回调）、
 `view ok`（F4 从图标视图回明细）、
 `undo ok` ×7（重命名 / 导航 / 视图 + 排序 / 新建 + Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z / 粘贴复制 / 粘贴移动 / 移到回收站还原）。
 

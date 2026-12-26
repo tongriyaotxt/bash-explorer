@@ -121,12 +121,15 @@ WinForms 图形界面：顶部面包屑 + 工具条 + 命令行，中间是资�
   `Esc` 关闭；右键「用系统程序打开」可交回系统
 - **历史文件夹**：每进一个目录记一笔（`%LOCALAPPDATA%\xg\history.tsv`），`hist` 弹查询窗
   （直接打字就是关键词过滤 + `↑↓` + `Enter` 跳转，空格分隔多关键词全部命中），`hist 关键词…` 直接跳，
-  `hist -c` 按次数、`-t` 按最近
+  `hist -c` 按次数、`hist -t` 按最近；查询窗里 `Ctrl+T` 依次切换 按常用 / 按最近 / 按次数
 - **撤销 / 重做**：`Ctrl+Z` / `Ctrl+Shift+Z`（`Ctrl+Y`），统一动作历史——导航、视图/排序/图标大小、
   选择、重命名、新建、粘贴、移到回收站都能回退；空白处右键菜单顶部也有「撤销 / 重做」
 - **Help**：`help` / `?` 弹可滚动的深色帮助窗（命令分组 + 快捷键），不再挤在状态栏一行里
 - **弹窗滚动**：`hist` 查询窗和 `help` 帮助窗支持触控板两指上下划 / 鼠标滚轮——
-  焦点在查询框时也按鼠标位置把滚轮转给列表 / 正文（`WheelForwarder`，和主窗口滚轮转发同一套路）
+  焦点在查询框时也按鼠标位置把滚轮转给列表 / 正文（`WheelForwarder`）；主窗口的滚轮转发只在主窗口
+  是活动窗口时生效，模态弹窗开着时不再抢走滚轮
+- **中文输入法候选窗**：没按 `Ctrl+L`、在列表里直接打中文时，候选窗贴在顶部查询行 `⌕`（或左下角药丸）旁边；
+  `hist` 列表里打中文时贴在顶部查询框（IMM32 `ImmSetCompositionWindow` / `ImmSetCandidateWindow`）
 - 右键菜单（选中项）：打开 / 打开方式… / 用系统程序打开 / 在资源管理器中打开（文件夹）/
   在资源管理器中显示 / 在终端中打开 / 复制 `Ctrl+C` / 剪切 `Ctrl+X` / 粘贴到此处 /
   复制路径 `Ctrl+Shift+C` / 复制名称 / 创建快捷方式 / 重命名 `F2` / 移到回收站 `Delete` /
@@ -215,6 +218,12 @@ explorer-bash/
 7. **`WM_MOUSEWHEEL` 只发给焦点窗口**：弹窗焦点常停在输入框，悬停在列表上两指上下划没反应。
    修法：弹窗 `Shown` 时挂 `WheelForwarder`（`IMessageFilter`），按鼠标屏幕坐标把
    `WM_MOUSEWHEEL` / `WM_MOUSEHWHEEL` 转发给列表或帮助正文，`FormClosed` / `Disposed` 时移除。
+   另一个坑：主窗口自己的 `PreFilterMessage` 是全局的，模态弹窗开着时它仍会把滚轮转给背后的主列表
+   （光标恰好在重叠区域），所以它必须检查 `Enabled && Form.ActiveForm == this`。
+8. **IME 候选窗位置**：焦点在 ListView / ListBox 上打中文时，输入法不知道"输入线"在哪，候选窗乱弹。
+   修法：截 `WM_IME_STARTCOMPOSITION` / `WM_IME_COMPOSITION`，用 IMM32 的
+   `ImmSetCompositionWindow`（`CFS_POINT`）+ `ImmSetCandidateWindow`（`CFS_CANDIDATEPOS`）
+   把候选窗定位到查询行 / 查询框的客户区坐标（`Xg.SetImeWindowPos`）。
 
 ---
 

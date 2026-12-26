@@ -10,7 +10,8 @@
 
 **需求**：① `hist` 界面里也能用主列表那套关键词匹配找东西；② `Ctrl+Z` 等快捷键用不了
 （含 `Ctrl+Shift+Z`）；③ 怎么从图标视图变回列表；④ `help` 显示看不全、写得不好；
-⑤ 有的弹窗触控板两指上下划没反应。
+⑤ 有的弹窗触控板两指上下划没反应；⑥ `hist` 的 `-t`（按最近）；⑦ hist 列表上下滑动仍不好使；
+⑧ 没按 `Ctrl+L` 时列表直接打中文，输入法候选窗不在输入行附近。
 
 **做法**（`xs/xg.cs`）：
 
@@ -40,19 +41,31 @@
    新增 `WheelForwarder : IMessageFilter` + `Xg.HookWheelForward(form, target)`：弹窗 `Shown` 时挂上，
    按鼠标屏幕坐标把 `WM_MOUSEWHEEL` / `WM_MOUSEHWHEEL` 转发给列表 / 帮助正文，`FormClosed` / `Disposed` 时移除；
    `HistForm` → `list`、`HelpForm` → `box` 都已接上（目标自己收到时放行，避免重复滚）。
+   用户复测「hist 上下滑动还是不好使」后查明：主窗口 `Frm.PreFilterMessage` 是全局的，模态弹窗开着时
+   仍会把滚轮转给背后的主列表（指针恰好在重叠区域）；加了 `if (!Enabled || Form.ActiveForm != this) return false;`，
+   `WheelForwarder` 再按 `Cursor.Position` 兜底（lParam 不带真实坐标的合成滚轮消息）。
+7. **中文输入法候选窗定位**：没按 `Ctrl+L`、焦点在列表上直接打中文时，输入法不知道"输入线"在哪、候选窗乱弹。
+   `IconList.WndProc` / `HistList.WndProc` 截 `WM_IME_STARTCOMPOSITION` / `WM_IME_COMPOSITION` 调
+   `ImePosition` 回调 → `Xg.SetImeWindowPos`（IMM32 `ImmSetCompositionWindow` CFS_POINT +
+   `ImmSetCandidateWindow` CFS_CANDIDATEPOS）。主窗口锚到顶部命令行 `⌕` / 左下角药丸（`PositionImeAtQuery`），
+   `hist` 列表锚到顶部查询框（`PositionImeAtFilter`）；`ApplyTypeAhead` 每次更新查询也重新定位。
+8. **hist 排序**：`hist -t`（按最近）/ `-c`（按次数）/ 默认 frecency 本来就有，本轮补上查询窗里直接
+   `Ctrl+T` 切换 按常用 → 按最近 → 按次数（`HistForm.CycleSort`），底部提示把当前排序放到最左边、别被截断。
 
 **验证**：
 
 - `build.ps1 -Test` 全绿：无 `FAIL` / `EXCEPTION`，Defender 干净，wt 起点断言照旧。
 - 新增自检：`hist kw ok`（多关键词 AND）、`hist form ok`（真 `WM_CHAR` 进 HistList → 追加 / Backspace / Esc 清空）、
   `help ok`（可滚动帮助窗文本完整、含 Ctrl+Z / F4）、`wheel ok`（焦点不在列表上，转发后 `TopIndex` 0→3）、
+  `ime ok`（`WM_IME_STARTCOMPOSITION` 走到 `IconList.WndProc` 回调）、`hist form ok` 增加 `imePos` /
+  `sort`（默认按常用、`Ctrl+T` → 按最近、`HistForm("time")` 初始按最近、→ 按次数）、
   `view ok`（F4 icon→details）、
   `undo ok` ×7（重命名 / **导航** / **视图+排序** / 新建 + Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z / 粘贴复制 / 粘贴移动 / 回收站还原）。
 - 构建期间用户有 xg 窗口在跑：先把旧 exe 改名（`xg.exe.old-…` / `xg.exe.prev`）腾出路径再换新，
   没关用户的窗口；`xg.exe.prev` 里是 12/25 的产物，`xg.exe.old-20261227-0303` 是当轮撤销版的产物。
 
-**提交**：`b3429e8`（hist 关键词 / 撤销 / help）、`f81a2c4`（统一动作历史）、
-`fix(xg): forward touchpad/mouse wheel inside dialogs`（本轮）
+**提交**：`b3429e8`（hist 关键词 / 撤销 / help）、`f81a2c4`（统一动作历史）、`2e08c7c`（弹窗滚轮转发）、
+`fix(xg): IME candidate near query line, hist scroll under modal, hist sort toggle`（本轮）
 
 ---
 
