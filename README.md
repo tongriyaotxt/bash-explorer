@@ -227,6 +227,10 @@ explorer-bash/
    把候选窗定位到查询行 / 查询框的客户区坐标（`Xg.SetImeWindowPos`）；`ListView` 的 base 会重置 IME 位置，
    所以处理完要再定一次。微软拼音这类中文 IME 还看系统 caret（`GetCaretPos`），列表没有 caret，
    于是组合期间临时 `CreateCaret` + `SetCaretPos` 到查询行，`WM_IME_ENDCOMPOSITION` / `WM_KILLFOCUS` 时销毁。
+   **踩坑**：caret 坐标给负数（查询行在列表客户区上方，y≈-27）时 `SetCaretPos`/`GetCaretPos` 都返回成功，
+   但微软拼音仍把候选窗掉到屏幕左上角；把 y 夹到 0（列表顶边、紧挨查询行下方）后才真正跟着走。
+   同时处理 `WM_IME_REQUEST`（`IMR_QUERYCHARPOSITION` / `IMR_COMPOSITIONWINDOW` / `IMR_CANDIDATEWINDOW`），
+   输入法问位置就直接按锚点回答。
 
 ---
 

@@ -53,6 +53,11 @@
    改为 `base.WndProc` 前后各定一次；微软拼音这类 IME 还按系统 caret（`GetCaretPos`）定位候选窗，
    列表没有 caret → 组合期间临时 `CreateCaret`/`SetCaretPos` 到查询行（`ShowImeCaretAtQuery`），
    `WM_IME_ENDCOMPOSITION`/`WM_KILLFOCUS`/关窗销毁（`Xg.DestroyImeCaret`）；锚点 x 跟到已输入前缀末尾。
+   用户截图复测主界面仍未好：加 `XG_IME_LOG` 排查确认 WM_IME_* 都到了、`CreateCaret`/`SetCaretPos`/`ShowCaret`
+   全 True、`GetCaretPos` 也读到 `(53,-27)`，但候选窗仍掉在屏幕左上角；把 caret 的 y 夹到 0
+   （列表顶边、紧贴查询行下方）后，用真实微软拼音输入 ni 复测，候选窗出现在列表顶边、对齐查询行起点。
+   另补 `WM_IME_REQUEST` 处理（`IMR_QUERYCHARPOSITION` / `IMR_COMPOSITIONWINDOW` / `IMR_CANDIDATEWINDOW`
+   → `Xg.FillImeRequest`），候选窗下移量收到 6px。
 8. **hist 排序**：`hist -t`（按最近）/ `-c`（按次数）/ 默认 frecency 本来就有，本轮补上查询窗里直接
    `Ctrl+T` 切换 按常用 → 按最近 → 按次数（`HistForm.CycleSort`），底部提示把当前排序放到最左边、别被截断。
 
@@ -69,7 +74,8 @@
   没关用户的窗口；`xg.exe.prev` 里是 12/25 的产物，`xg.exe.old-20261227-0303` 是当轮撤销版的产物。
 
 **提交**：`b3429e8`（hist 关键词 / 撤销 / help）、`f81a2c4`（统一动作历史）、`2e08c7c`（弹窗滚轮转发）、
-`74d9306`（IME 候选窗 / 模态滚轮 / hist 排序）、`fix(xg): IME caret anchor for list type-ahead`（本轮；主界面 IME）
+`74d9306`（IME 候选窗 / 模态滚轮 / hist 排序）、`ca5302d`（主界面 IME caret）、
+`fix(xg): clamp IME caret into list so candidate window follows`（本轮；实测修正）
 
 ---
 

@@ -156,6 +156,15 @@ static class Xg
         public ImePoint ptCurrentPos;
         public ImeRect rcArea;
     }
+    [StructLayout(LayoutKind.Sequential)]
+    public struct IMECHARPOSITION
+    {
+        public uint dwSize;
+        public uint dwCharPos;
+        public ImePoint pt;
+        public uint cLineHeight;
+        public ImeRect rcDocument;
+    }
     [DllImport("imm32.dll")] static extern IntPtr ImmGetContext(IntPtr hWnd);
     [DllImport("imm32.dll")] static extern bool ImmReleaseContext(IntPtr hWnd, IntPtr hIMC);
     [DllImport("imm32.dll")] static extern bool ImmSetCompositionWindow(IntPtr hIMC, ref COMPOSITIONFORM lpCompForm);
@@ -218,6 +227,47 @@ static class Xg
             finally { ImmReleaseContext(hwnd, himc); }
         }
         catch { }
+    }
+
+    // 回答 IME 的 WM_IME_REQUEST：微软拼音（TSF）会在组合时问
+    //   IMR_QUERYCHARPOSITION (0x0D) — 组合字符在屏幕上的位置
+    //   IMR_COMPOSITIONWINDOW (0x01) / IMR_CANDIDATEWINDOW (0x02) — 组合窗/候选窗位置
+    // 不回答的话它从 caret 猜，没有 caret 就掉到屏幕左上角 (0,0)。
+    // clientAnchor 是相对 target 客户区的锚点（查询行）；返回 true 表示已经填好结构体。
+    public static bool FillImeRequest(int wparam, IntPtr lparam, Control target, Point clientAnchor, int candidateBelow, int lineHeight)
+    {
+        if (lparam == IntPtr.Zero || target == null || !target.IsHandleCreated) return false;
+        try
+        {
+            if (wparam == 0x000D)                       // IMR_QUERYCHARPOSITION
+            {
+                Point sp = target.PointToScreen(clientAnchor);
+                var pos = (IMECHARPOSITION)Marshal.PtrToStructure(lparam, typeof(IMECHARPOSITION));
+                pos.pt = new ImePoint(sp.X, sp.Y);
+                pos.cLineHeight = (uint)lineHeight;
+                pos.rcDocument = new ImeRect { Left = sp.X - 4000, Top = sp.Y - 4000, Right = sp.X + 4000, Bottom = sp.Y + 4000 };
+                Marshal.StructureToPtr(pos, lparam, false);
+                return true;
+            }
+            if (wparam == 0x0001)                       // IMR_COMPOSITIONWINDOW
+            {
+                var cf = new COMPOSITIONFORM();
+                cf.dwStyle = 0x0002;                    // CFS_POINT
+                cf.ptCurrentPos = new ImePoint(clientAnchor.X, clientAnchor.Y);
+                Marshal.StructureToPtr(cf, lparam, false);
+                return true;
+            }
+            if (wparam == 0x0002)                       // IMR_CANDIDATEWINDOW
+            {
+                var cand = (CANDIDATEFORM)Marshal.PtrToStructure(lparam, typeof(CANDIDATEFORM));
+                cand.dwStyle = 0x0040;                  // CFS_CANDIDATEPOS
+                cand.ptCurrentPos = new ImePoint(clientAnchor.X, clientAnchor.Y + candidateBelow);
+                Marshal.StructureToPtr(cand, lparam, false);
+                return true;
+            }
+        }
+        catch { }
+        return false;
     }
 
     public const uint SHGFI_ICON = 0x100, SHGFI_SMALLICON = 0x1, SHGFI_LARGEICON = 0x0,
@@ -781,6 +831,7 @@ class Frm : Form, IMessageFilter
         };
         lv.ImePosition = delegate { PositionImeAtQuery(); ShowImeCaretAtQuery(); };
         lv.ImeEnd = delegate { Xg.DestroyImeCaret(lv.Handle); };
+        lv.ImeRequest = HandleImeRequest;
         lv.SelectedIndexChanged += delegate
         {
             UpdateStatus();
@@ -1074,7 +1125,9 @@ class Frm : Form, IMessageFilter
             PositionTypeAhead();
             anchor = lblTypeAhead.PointToScreen(new Point((int)(8 * scale), lblTypeAhead.Height / 2));
         }
-        return lv.PointToClient(anchor);
+        Point p = lv.PointToClient(anchor);
+        if (p.Y < 0) p.Y = 0;              // 系统 caret 不要给负数坐标（IME 可能不认）
+        return p;
     }
 
     void PositionImeAtQuery()
@@ -1083,7 +1136,7 @@ class Frm : Form, IMessageFilter
         try
         {
             Point p = QueryImeAnchor();
-            Xg.SetImeWindowPos(lv.Handle, p.X, p.Y, (int)(txtCmd.Height / 2 + 6 * scale));
+            Xg.SetImeWindowPos(lv.Handle, p.X, p.Y, (int)(6 * scale));
         }
         catch { }
     }
@@ -1098,6 +1151,18 @@ class Frm : Form, IMessageFilter
             Xg.ShowImeCaret(lv.Handle, p.X, p.Y, Math.Max(14, (int)(18 * scale)));
         }
         catch { }
+    }
+
+    // IME 问位置（WM_IME_REQUEST）→ 按查询行的锚点回答
+    bool HandleImeRequest(int wparam, IntPtr lparam)
+    {
+        try
+        {
+            Point p = QueryImeAnchor();
+            return Xg.FillImeRequest(wparam, lparam, lv, p,
+                (int)(6 * scale), Math.Max(14, (int)(18 * scale)));
+        }
+        catch { return false; }
     }
 
     // 预览图区：吃满右栏高度（下方留出信息文本的位置），窗口/分隔条变大它就变大
@@ -5023,6 +5088,7 @@ class HistForm : Form
         list.TypeChar = HistTypeChar;               // 列表里直接打字 = 往关键词里加字符
         list.ImePosition = delegate { PositionImeAtFilter(); ShowImeCaretAtFilter(); };
         list.ImeEnd = delegate { Xg.DestroyImeCaret(list.Handle); };
+        list.ImeRequest = HandleImeRequest;
         filter.TextChanged += delegate { Reload(); };
         filter.KeyDown += FilterKey;
         Shown += delegate { Reload(); filter.Focus(); };
@@ -5112,7 +5178,9 @@ class HistForm : Form
         }
         catch { }
         Point anchor = filter.PointToScreen(new Point(cx, filter.ClientSize.Height / 2));
-        return list.PointToClient(anchor);
+        Point p = list.PointToClient(anchor);
+        if (p.Y < 0) p.Y = 0;
+        return p;
     }
 
     // 焦点在历史列表里打中文：输入法候选窗贴到顶部查询框（和主窗口 type-ahead 同一个套路）
@@ -5123,7 +5191,7 @@ class HistForm : Form
         try
         {
             Point p = FilterImeAnchor();
-            Xg.SetImeWindowPos(list.Handle, p.X, p.Y, (int)(filter.Height / 2 + 6 * sc));
+            Xg.SetImeWindowPos(list.Handle, p.X, p.Y, (int)(6 * sc));
         }
         catch { }
     }
@@ -5137,6 +5205,17 @@ class HistForm : Form
             Xg.ShowImeCaret(list.Handle, p.X, p.Y, Math.Max(14, (int)(18 * sc)));
         }
         catch { }
+    }
+
+    bool HandleImeRequest(int wparam, IntPtr lparam)
+    {
+        try
+        {
+            Point p = FilterImeAnchor();
+            return Xg.FillImeRequest(wparam, lparam, list, p,
+                (int)(6 * sc), Math.Max(14, (int)(18 * sc)));
+        }
+        catch { return false; }
     }
 
     void ListDraw(object sender, DrawItemEventArgs e)
@@ -5330,15 +5409,22 @@ class HistList : ListBox
     public Func<char, bool> TypeChar;
     public Action ImePosition;                  // 输入法组合/候选窗定位回调
     public Action ImeEnd;                       // 组合结束 / 失焦：收掉临时 caret
+    public Func<int, IntPtr, bool> ImeRequest;  // WM_IME_REQUEST（IMR_QUERYCHARPOSITION 等）
 
     const int WM_CHAR = 0x0102;
     const int WM_KILLFOCUS = 0x0008;
     const int WM_IME_STARTCOMPOSITION = 0x010D;
     const int WM_IME_ENDCOMPOSITION = 0x010E;
     const int WM_IME_COMPOSITION = 0x010F;
+    const int WM_IME_REQUEST = 0x0288;
 
     protected override void WndProc(ref Message m)
     {
+        if (m.Msg == WM_IME_REQUEST && ImeRequest != null && ImeRequest(m.WParam.ToInt32(), m.LParam))
+        {
+            m.Result = (IntPtr)1;
+            return;
+        }
         if ((m.Msg == WM_IME_ENDCOMPOSITION || m.Msg == WM_KILLFOCUS) && ImeEnd != null) ImeEnd();
         bool imeMsg = m.Msg == WM_IME_STARTCOMPOSITION || m.Msg == WM_IME_COMPOSITION;
         if (imeMsg && ImePosition != null)
@@ -5390,17 +5476,24 @@ class IconList : ListView
     public Func<char, bool> TypeChar;
     public Action ImePosition;                  // 输入法组合/候选窗定位回调
     public Action ImeEnd;                       // 组合结束 / 失焦：收掉临时 caret
+    public Func<int, IntPtr, bool> ImeRequest;  // WM_IME_REQUEST（IMR_QUERYCHARPOSITION 等）
 
     const int WM_CHAR = 0x0102;
     const int WM_KILLFOCUS = 0x0008;
     const int WM_IME_STARTCOMPOSITION = 0x010D;
     const int WM_IME_ENDCOMPOSITION = 0x010E;
     const int WM_IME_COMPOSITION = 0x010F;
+    const int WM_IME_REQUEST = 0x0288;
 
     // 原生 ListView 收到 WM_CHAR 会自己找前缀、改选中项；这里先截住，
     // 让 xg 的 type-ahead 独占输入，避免两套查找各选各的。
     protected override void WndProc(ref Message m)
     {
+        if (m.Msg == WM_IME_REQUEST && ImeRequest != null && ImeRequest(m.WParam.ToInt32(), m.LParam))
+        {
+            m.Result = (IntPtr)1;
+            return;
+        }
         if ((m.Msg == WM_IME_ENDCOMPOSITION || m.Msg == WM_KILLFOCUS) && ImeEnd != null) ImeEnd();
         bool imeMsg = m.Msg == WM_IME_STARTCOMPOSITION || m.Msg == WM_IME_COMPOSITION;
         if (imeMsg && ImePosition != null)

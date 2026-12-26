@@ -130,7 +130,10 @@ ta select    只选中第一个命中，列表不动（Nautilus type-ahead 补�
   微软拼音这类中文 IME 按系统 caret（`GetCaretPos`）定位候选窗，而列表控件没有 caret——
   组合期间临时 `CreateCaret` / `SetCaretPos` 到查询行（`ShowImeCaretAtQuery`），
   `WM_IME_ENDCOMPOSITION` / `WM_KILLFOCUS` / 关窗时销毁；`ListView` 的 base 可能重置 IME 位置，
-  所以 `WndProc` 在 `base.WndProc` 前后各定一次。
+  所以 `WndProc` 在 `base.WndProc` 前后各定一次。锚点 y 必须夹到 `>= 0`：给列表客户区外的负坐标时
+  `SetCaretPos` / `GetCaretPos` 都"成功"，但候选窗仍会掉到屏幕左上角；夹到列表顶边（紧挨查询行下方）才对。
+  `WM_IME_REQUEST` 的 `IMR_QUERYCHARPOSITION` / `IMR_COMPOSITIONWINDOW` / `IMR_CANDIDATEWINDOW`
+  也按同一锚点回答（`Xg.FillImeRequest`）。
 - **select**：前缀匹配，按当前排序取第一个，不重排、不过滤；1 秒没新输入自动清空前缀；
   `↑` `↓` 会先清掉前缀再挪（列表没过滤，前缀只负责"选中第一个"，留着两套状态会打架）。
 - `Space` 不参与查询（Nautilus 的 `nautilus_query_editor_handle_event` 明确把 Space / Menu / keynav 放回视图）。
